@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>GovFix AI — নাগরিক সেবা প্ল্যাটফর্ম</title>
+
+    <link rel="stylesheet" href="./style.css">
+    <link rel="manifest" href="./manifest.json">
+
+<meta name="theme-color" content="#08796C">
+
+<link rel="apple-touch-icon" href="./icons/icon-192.png">
+</head>
+
+<body>
+
+    <div class="layout">
+
+        <!-- Sidebar -->
+        <aside class="sidebar">
+
+            <div class="brand">
+                <div class="logo">GF</div>
+
+                <div>
+                    <strong>GovFix AI</strong>
+                    <small>Smart Government Platform</small>
+                </div>
+            </div>
+
+            <div class="navlabel">Workspaces</div>
+
+            <nav id="nav"></nav>
+
+            <div class="sidebottom">
+                <div class="demo">
+                    <span class="dot"></span>
+
+                    <div>
+                        Interactive prototype
+                        <br>
+                        Demo data • Local storage
+                    </div>
+                </div>
+            </div>
+
+        </aside>
+
+        <!-- Main workspace -->
+        <main class="workspace">
+
+            <header class="topbar">
+
+                <div class="crumb">
+                    GovFix AI /
+                    <b id="crumb">Citizen Portal</b>
+                </div>
+
+                <select
+                    class="field mobile-role"
+                    id="mobileRole"
+                    aria-label="Choose workspace">
+                </select>
+
+                <div class="topactions">
+
+                    <button
+                        class="iconbtn"
+                        id="theme"
+                        title="Light or dark mode"
+                        aria-label="Toggle dark mode">
+                        ☾
+                    </button>
+
+                    <button
+                        class="iconbtn"
+                        onclick="settings()"
+                        title="Settings">
+                        ⚙
+                    </button>
+
+                    <button
+                        class="iconbtn"
+                        onclick="notifications()"
+                        title="Notifications">
+                        ♧
+                    </button>
+
+                    <button
+                        class="avatar"
+                        onclick="profile()"
+                        aria-label="Profile">
+                        GF
+                    </button>
+
+                </div>
+
+            </header>
+
+            <section class="content" id="app"></section>
+
+        </main>
+
+    </div>
+
+    <!-- Mobile navigation -->
+    <nav class="mobilebar" id="mobilebar"></nav>
+
+    <!-- Modal -->
+    <div
+        class="modalback"
+        id="modalback"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="modalTitle">
+
+        <div class="modal">
+
+            <div class="modalhead">
+
+                <h2 id="modalTitle"></h2>
+
+                <button
+                    aria-label="Close"
+                    onclick="closeModal()">
+                    ×
+                </button>
+
+            </div>
+
+            <div id="modalbody"></div>
+
+        </div>
+
+    </div>
+
+    <!-- Notifications -->
+    <div class="toast" id="toast" role="status"></div>
+
+    <!-- JavaScript connection -->
+    <script src="./app.js" defer></script>
+
+</body>
+</html>

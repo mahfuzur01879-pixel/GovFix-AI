@@ -1,0 +1,3017 @@
+"use strict";
+
+/* =========================================
+   GovFix AI - Data & Configuration
+========================================= */
+
+const $ = id => document.getElementById(id);
+
+const roles = [
+    ["citizen", "⌂", "Citizen Portal"],
+    ["officer", "▦", "Government Officer"],
+    ["field", "⚒", "Field Officer"],
+    ["admin", "◈", "Central Admin"],
+    ["public", "◎", "Public Transparency"]
+];
+
+const cats = [
+    {
+        name: "রাস্তা ভাঙা",
+        en: "Road damage",
+        icon: "🛣️",
+        dept: "Roads",
+        priority: "High"
+    },
+    {
+        name: "বর্জ্য সমস্যা",
+        en: "Waste",
+        icon: "🗑️",
+        dept: "Waste",
+        priority: "Medium"
+    },
+    {
+        name: "জলাবদ্ধতা",
+        en: "Waterlogging",
+        icon: "💧",
+        dept: "Drainage",
+        priority: "High"
+    },
+    {
+        name: "স্ট্রিট লাইট",
+        en: "Street light",
+        icon: "💡",
+        dept: "Lighting",
+        priority: "Low"
+    }
+];
+
+const statuses = [
+    "Pending",
+    "Assigned",
+    "In progress",
+    "Awaiting verification",
+    "Resolved"
+];
+
+const bnStatus = {
+    "Pending": "অপেক্ষমাণ",
+    "Assigned": "বরাদ্দ হয়েছে",
+    "In progress": "কাজ চলছে",
+    "Awaiting verification": "যাচাই চলছে",
+    "Resolved": "সমাধান হয়েছে"
+};
+
+const defaults = [
+    {
+        id: "GF-2027-0012",
+        category: 0,
+        description: "সড়কের মাঝখানে বড় গর্ত।",
+        location: "ধানমন্ডি, ওয়ার্ড ১৫",
+        priority: "High",
+        status: "In progress",
+        date: "2027-01-03",
+        owner: "Demo Citizen",
+        assigned: "Team A",
+        feedback: ""
+    },
+    {
+        id: "GF-2027-0013",
+        category: 1,
+        description: "রাস্তার পাশে বর্জ্য জমে আছে।",
+        location: "মিরপুর, ওয়ার্ড ০৫",
+        priority: "Medium",
+        status: "Assigned",
+        date: "2027-01-04",
+        owner: "Demo Citizen",
+        assigned: "Team B",
+        feedback: ""
+    },
+    {
+        id: "GF-2027-0014",
+        category: 3,
+        description: "বাতি জ্বলছে না।",
+        location: "উত্তরা, ওয়ার্ড ০১",
+        priority: "Low",
+        status: "Resolved",
+        date: "2027-01-04",
+        owner: "Demo Citizen",
+        assigned: "Team C",
+        feedback: ""
+    },
+    {
+        id: "GF-2027-0015",
+        category: 2,
+        description: "বৃষ্টির পর পানি জমে আছে।",
+        location: "মোহাম্মদপুর, ওয়ার্ড ৩১",
+        priority: "High",
+        status: "Pending",
+        date: "2027-01-05",
+        owner: "Demo Citizen",
+        assigned: "",
+        feedback: ""
+    }
+];
+
+/* =========================================
+   Local Storage
+========================================= */
+
+function load(key, defaultValue) {
+    try {
+        return JSON.parse(
+            localStorage.getItem("govfix." + key)
+        ) ?? defaultValue;
+    } catch {
+        return defaultValue;
+    }
+}
+
+let reports = load("reports", defaults);
+let logs = load("logs", []);
+
+let pref = load("preferences", {
+    dark: false,
+    reduced: false,
+    name: "Demo Citizen"
+});
+
+let role = "citizen";
+let view = "home";
+let selected = reports[0]?.id;
+let filter = "All";
+let search = "";
+let toastTimer;
+let photo = "";
+let voiceSession = null;
+
+function safe(value) {
+    return String(value ?? "").replace(
+        /[&<>"']/g,
+        char => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#39;"
+        }[char])
+    );
+}
+
+function persist() {
+    try {
+        localStorage.setItem(
+            "govfix.reports",
+            JSON.stringify(reports)
+        );
+
+        localStorage.setItem(
+            "govfix.logs",
+            JSON.stringify(logs)
+        );
+
+        localStorage.setItem(
+            "govfix.preferences",
+            JSON.stringify(pref)
+        );
+
+        return true;
+
+    } catch {
+
+        toast(
+            "Storage is full or unavailable. " +
+            "Changes remain in this session."
+        );
+
+        return false;
+    }
+}
+
+function audit(message) {
+    logs.unshift({
+        message,
+        time: new Date().toLocaleString()
+    });
+
+    persist();
+}
+
+/* =========================================
+   Toast & Modal
+========================================= */
+
+function toast(message) {
+
+    $("toast").textContent = message;
+    $("toast").classList.add("show");
+
+    clearTimeout(toastTimer);
+
+    toastTimer = setTimeout(() => {
+        $("toast").classList.remove("show");
+    }, 3200);
+}
+
+function modal(title, body) {
+
+    $("modalTitle").textContent = title;
+    $("modalbody").innerHTML = body;
+    $("modalback").classList.add("show");
+
+    setTimeout(() => {
+        $("modalbody")
+            .querySelector("input,button,select,textarea")
+            ?.focus();
+    }, 50);
+}
+
+function closeModal() {
+
+    $("modalback").classList.remove("show");
+    $("modalbody").innerHTML = "";
+}
+
+$("modalback").addEventListener("click", event => {
+
+    if (event.target === $("modalback")) {
+        closeModal();
+    }
+
+});
+
+document.addEventListener("keydown", event => {
+
+    if (event.key === "Escape") {
+        closeModal();
+    }
+
+});
+
+/* =========================================
+   Theme & Navigation
+========================================= */
+
+function applyTheme() {
+
+    document.body.classList.toggle(
+        "dark", pref.dark
+    );
+
+    document.body.classList.toggle(
+        "reduced", pref.reduced
+    );
+
+    $("theme").textContent = pref.dark ? "☀" : "☾";
+}
+
+$("theme").onclick = () => {
+
+    pref.dark = !pref.dark;
+    applyTheme();
+    persist();
+
+};
+
+function switchRole(newRole) {
+
+    role = newRole;
+    view = "home";
+    filter = "All";
+    search = "";
+
+    render();
+}
+
+function setView(newView) {
+
+    view = newView;
+    render();
+
+}
+
+function header(title, sub, action = "") {
+
+    return `
+        <div class="heading">
+
+            <div>
+
+                <div class="eyebrow">
+                    ${safe(roles.find(r => r[0] === role)[2])}
+                </div>
+
+                <h1>${title}</h1>
+                <p>${sub}</p>
+
+            </div>
+
+            ${action}
+
+        </div>
+    `;
+}
+
+/* =========================================
+   Status Badges & Dashboard Metrics
+========================================= */
+
+function badge(value, bn = false) {
+
+    let cls = value.toLowerCase().replaceAll(" ", "-");
+
+    if (
+        value === "In progress" ||
+        value === "Awaiting verification"
+    ) {
+        cls = "progress";
+    }
+
+    return `
+        <span class="badge ${cls}">
+            ${safe(bn ? bnStatus[value] || value : value)}
+        </span>
+    `;
+}
+
+function metric(label, value, icon, accent, detail) {
+
+    return `
+        <div class="card metric"
+             style="--accent:${accent}">
+
+            <div class="mi">${icon}</div>
+
+            <p>${label}</p>
+
+            <strong>${value}</strong>
+
+            <small>${detail}</small>
+
+        </div>
+    `;
+}
+
+function counts() {
+
+    return {
+
+        total: reports.length,
+
+        pending: reports.filter(
+            r => r.status === "Pending"
+        ).length,
+
+        resolved: reports.filter(
+            r => r.status === "Resolved"
+        ).length,
+
+        high: reports.filter(
+            r => r.priority === "High" &&
+                 r.status !== "Resolved"
+        ).length
+
+    };
+}
+
+function metrics() {
+
+    const c = counts();
+
+    return `
+        <div class="grid metrics">
+
+            ${metric(
+                "Total Reports", c.total,
+                "▤", "#08796c", "All demo cases"
+            )}
+
+            ${metric(
+                "Pending", c.pending,
+                "◷", "#d97706", "Awaiting assignment"
+            )}
+
+            ${metric(
+                "Resolved", c.resolved,
+                "✓", "#059669", "Verified closures"
+            )}
+
+            ${metric(
+                "High Priority", c.high,
+                "!", "#dc2626", "Open urgent cases"
+            )}
+
+        </div>
+    `;
+}
+
+/* =========================================
+   GIS Illustrative Map
+========================================= */
+
+function mapCard(title = "GIS incident map") {
+
+    return `
+        <div class="card">
+
+            <div class="cardtop">
+                <h2>${title}</h2>
+
+                <span class="pill">
+                    Illustrative map
+                </span>
+            </div>
+
+            <div class="mapwrap">
+
+                <canvas
+                    id="mapCanvas"
+                    aria-label="Illustrative incident map, not a real geographic map">
+                </canvas>
+
+                <span class="maptag">
+                    Dhaka area · Demo
+                </span>
+
+                <div class="maplegend">
+
+                    <span class="legendcolor"
+                          style="background:#dc2626"></span>
+                    High &nbsp;
+
+                    <span class="legendcolor"
+                          style="background:#f59e0b"></span>
+                    Open &nbsp;
+
+                    <span class="legendcolor"
+                          style="background:#059669"></span>
+                    Resolved
+
+                </div>
+
+            </div>
+
+        </div>
+    `;
+}
+
+function drawMap() {
+
+    const el = $("mapCanvas");
+
+    if (!el) return;
+
+    const w = el.clientWidth;
+    const h = el.clientHeight;
+    const dpr = devicePixelRatio || 1;
+
+    el.width = w * dpr;
+    el.height = h * dpr;
+
+    const c = el.getContext("2d");
+
+    c.scale(dpr, dpr);
+
+    c.fillStyle = "#e7eadf";
+    c.fillRect(0, 0, w, h);
+
+    // Illustrative green areas
+
+    c.fillStyle = "#d3e5cb";
+
+    for (let i = 0; i < 13; i++) {
+
+        let x = (i * 103 + 31) % w;
+        let y = (i * 61 + 29) % h;
+
+        c.fillRect(
+            x, y,
+            35 + (i % 3) * 18,
+            25 + (i % 2) * 26
+        );
+    }
+
+    // Illustrative waterway
+
+    c.strokeStyle = "#c4dfe7";
+    c.lineWidth = 24;
+
+    c.beginPath();
+    c.moveTo(w * 0.9, -20);
+
+    c.bezierCurveTo(
+        w * 0.6, h * 0.3,
+        w * 0.98, h * 0.55,
+        w * 0.77, h + 20
+    );
+
+    c.stroke();
+    c.lineCap = "round";
+
+    // Illustrative street network
+
+    for (let i = 0; i < 9; i++) {
+
+        const x = i * w / 8;
+
+        c.strokeStyle = "#fff";
+        c.lineWidth = i % 3 === 0 ? 9 : 4;
+
+        c.beginPath();
+        c.moveTo(x - 55, 0);
+        c.lineTo(x + 40, h);
+        c.stroke();
+
+    }
+
+    for (let i = 0; i < 7; i++) {
+
+        const y = i * h / 6;
+
+        c.strokeStyle = "#fff";
+        c.lineWidth = i % 3 === 0 ? 9 : 4;
+
+        c.beginPath();
+        c.moveTo(0, y + 12);
+        c.lineTo(w, y - 25);
+        c.stroke();
+
+    }
+
+    c.strokeStyle = "#f6d9a0";
+    c.lineWidth = 4;
+
+    c.beginPath();
+    c.moveTo(0, h * 0.76);
+
+    c.bezierCurveTo(
+        w * 0.25, h * 0.38,
+        w * 0.6, h * 0.85,
+        w, h * 0.24
+    );
+
+    c.stroke();
+
+    // Demo area labels
+
+    c.font = "12px sans-serif";
+    c.fillStyle = "#6f7f74";
+
+    [
+        ["Mirpur", 0.16, 0.26],
+        ["Uttara", 0.52, 0.15],
+        ["Dhanmondi", 0.26, 0.73],
+        ["Mohammadpur", 0.15, 0.51]
+
+    ].forEach(([text, x, y]) => {
+
+        c.fillText(text, w * x, h * y);
+
+    });
+
+    // Illustrative issue markers
+
+    reports.slice(0, 24).forEach((r, i) => {
+
+        const x = w * (
+            0.15 + ((i * 17 + 11) % 65) / 100
+        );
+
+        const y = h * (
+            0.15 + ((i * 23 + 8) % 65) / 100
+        );
+
+        const color =
+            r.status === "Resolved"
+            ? "#059669"
+            : r.priority === "High"
+            ? "#dc2626"
+            : "#f59e0b";
+
+        const gradient = c.createRadialGradient(
+            x, y, 3, x, y, 27
+        );
+
+        gradient.addColorStop(0, color + "88");
+        gradient.addColorStop(1, color + "00");
+
+        c.fillStyle = gradient;
+        c.fillRect(x - 27, y - 27, 54, 54);
+
+        c.fillStyle = color;
+        c.strokeStyle = "#fff";
+        c.lineWidth = 2;
+
+        c.beginPath();
+        c.arc(x, y, 6, 0, Math.PI * 2);
+        c.fill();
+        c.stroke();
+
+    });
+}
+
+let resizeTimer;
+
+window.addEventListener("resize", () => {
+
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(drawMap, 80);
+
+});
+
+/* =========================================
+   Problem Analytics
+========================================= */
+
+function chart() {
+
+    const values = cats.map(
+        (_, i) => reports.filter(
+            r => r.category === i
+        ).length
+    );
+
+    const max = Math.max(...values, 1);
+
+    return `
+        <div class="card">
+
+            <div class="cardtop">
+                <h2>Problem Analytics</h2>
+                <small>All cases</small>
+            </div>
+
+            <div class="bars">
+
+                ${values.map(value => `
+                    <div class="barcol">
+
+                        <b>${value}</b>
+
+                        <div class="bar"
+                             style="height:${Math.max(
+                                2,
+                                value / max * 78
+                             )}%">
+                        </div>
+
+                    </div>
+                `).join("")}
+
+            </div>
+
+            <div class="barlabels">
+
+                ${cats.map(cat => `
+                    <span>${cat.en}</span>
+                `).join("")}
+
+            </div>
+
+        </div>
+    `;
+}
+
+/* =========================================
+   Report List & Tracking
+========================================= */
+
+function listRows(rows, bn = false) {
+
+    if (!rows.length) {
+
+        return `
+            <div class="empty">
+                No reports found.
+            </div>
+        `;
+    }
+
+    return rows.map(r => `
+
+        <div class="reportrow">
+
+            <div class="cat-icon">
+                ${cats[r.category].icon}
+            </div>
+
+            <div class="info">
+
+                <strong>
+                    ${safe(
+                        bn
+                        ? cats[r.category].name
+                        : cats[r.category].en
+                    )}
+                </strong>
+
+                <small>
+                    ${safe(r.id)} · ${safe(r.location)}
+                </small>
+
+            </div>
+
+            ${badge(r.status, bn)}
+
+            <button class="linkbtn"
+                    onclick="detail('${r.id}')">
+                ${bn ? "দেখুন" : "View"}
+            </button>
+
+        </div>
+
+    `).join("");
+}
+
+function timeline(r, bn = false) {
+
+    let index = statuses.indexOf(r.status);
+
+    if (r.status === "Resolved") {
+        index = 4;
+    }
+
+    return `
+        <div class="timeline">
+
+            ${statuses.map((status, i) => `
+
+                <div class="step
+                    ${i <= index ? "done" : ""}">
+
+                    <div class="stepmark">
+
+                        ${i <= index ? "✓" : i + 1}
+
+                    </div>
+
+                    <div>
+
+                        <strong>
+                            ${safe(
+                                bn
+                                ? bnStatus[status]
+                                : status
+                            )}
+                        </strong>
+
+                        ${i === index
+                            ? "<br><small>Current status</small>"
+                            : ""}
+
+                    </div>
+
+                </div>
+
+            `).join("")}
+
+        </div>
+    `;
+}
+
+/* =========================================
+   1. CITIZEN PORTAL
+========================================= */
+
+function citizen() {
+
+    if (view === "map") {
+
+        return header(
+            "এলাকার সমস্যা",
+            "নমুনা অবস্থান ও রিপোর্ট"
+        ) + mapCard("সমস্যার মানচিত্র") + `
+            <div class="footnote">
+                এটি বাস্তব GPS/GIS মানচিত্র নয়।
+            </div>
+        `;
+    }
+
+    if (view === "reports") {
+
+        return header(
+            "আমার রিপোর্ট",
+            "রিপোর্টের অবস্থা অনুসরণ করুন",
+            `<button class="btn" onclick="newReport()">
+                + নতুন রিপোর্ট
+            </button>`
+        ) + `
+            <div class="card">
+                ${listRows(reports, true)}
+            </div>
+        `;
+    }
+
+    const r = reports.find(
+        r => r.id === selected
+    ) || reports[0];
+
+    return `
+        <div class="hero">
+
+            <div>
+
+                <div style="
+                    font-size:12px;
+                    font-weight:700;
+                    color:#b4e6d9
+                ">
+                    নাগরিক সেবা প্ল্যাটফর্ম
+                </div>
+
+                <h1>
+                    আপনার এলাকার
+                    <br>
+                    সমস্যা জানান
+                </h1>
+
+                <p>
+                    ছবি তুলুন অথবা বাংলায় বলুন।
+                    <br>
+                    আপনার রিপোর্ট থেকে শুরু হোক পরিবর্তন।
+                </p>
+
+                <button
+                    class="btn"
+                    onclick="newReport()">
+
+                    ＋ নতুন রিপোর্ট করুন
+
+                </button>
+
+            </div>
+
+            <div class="heroart" aria-hidden="true">
+                📍
+            </div>
+
+        </div>
+
+        <div class="cardtop">
+            <h2>সমস্যার ধরন</h2>
+        </div>
+
+        <div class="grid categories">
+
+            ${cats.map((cat, i) => `
+
+                <button class="card category"
+                        onclick="newReport(${i})">
+
+                    <div class="cat-icon">
+                        ${cat.icon}
+                    </div>
+
+                    <div>
+                        <strong>${cat.name}</strong>
+                        <small>${cat.en}</small>
+                    </div>
+
+                </button>
+
+            `).join("")}
+
+        </div>
+
+        <div class="grid citizenlayout">
+
+            <div class="card">
+
+                <div class="cardtop">
+
+                    <h2>আমার রিপোর্ট</h2>
+
+                    <button class="linkbtn"
+                            onclick="setView('reports')">
+                        সব দেখুন
+                    </button>
+
+                </div>
+
+                ${listRows(reports.slice(0, 4), true)}
+
+            </div>
+
+            <div class="card">
+
+                <div class="cardtop">
+
+                    <h2>রিপোর্টের অগ্রগতি</h2>
+
+                    <small>
+                        ${safe(r?.id || "")}
+                    </small>
+
+                </div>
+
+                ${r
+                    ? `<strong>
+                        ${safe(cats[r.category].name)}
+                       </strong>
+                       ${timeline(r, true)}`
+                    : "<p>No reports yet</p>"}
+
+            </div>
+
+        </div>
+    `;
+}
+
+/* =========================================
+   2. GOVERNMENT OFFICER DASHBOARD
+========================================= */
+
+function table(rows) {
+
+    return `
+        <div class="tablewrap">
+
+            <table>
+
+                <thead>
+
+                    <tr>
+                        <th>Report / Problem</th>
+                        <th>Location</th>
+                        <th>Priority</th>
+                        <th>Status</th>
+                        <th>Action</th>
+                    </tr>
+
+                </thead>
+
+                <tbody>
+
+                    ${rows.map(r => `
+
+                        <tr>
+
+                            <td>
+                                <b>
+                                    ${safe(
+                                        cats[r.category].en
+                                    )}
+                                </b>
+
+                                <br>
+
+                                <small>
+                                    ${safe(r.id)}
+                                </small>
+                            </td>
+
+                            <td>
+                                ${safe(r.location)}
+                            </td>
+
+                            <td>
+                                ${badge(r.priority)}
+                            </td>
+
+                            <td>
+                                ${badge(r.status)}
+                            </td>
+
+                            <td>
+
+                                <button
+                                    class="btn alt small"
+                                    onclick="detail('${r.id}')">
+
+                                    Review
+
+                                </button>
+
+                            </td>
+
+                        </tr>
+
+                    `).join("")}
+
+                    ${rows.length ? "" : `
+                        <tr>
+                            <td colspan="5" class="empty">
+                                No matching cases
+                            </td>
+                        </tr>
+                    `}
+
+                </tbody>
+
+            </table>
+
+        </div>
+    `;
+}
+
+function filteredReports() {
+
+    return reports.filter(r =>
+
+        (filter === "All" || r.status === filter)
+
+        &&
+
+        (
+            r.id + " " +
+            cats[r.category].en + " " +
+            r.location
+        ).toLowerCase().includes(
+            search.toLowerCase()
+        )
+    );
+}
+
+function officer() {
+
+    const rows = filteredReports();
+
+    return header(
+        "Operations Overview",
+        "ওয়ার্ডভিত্তিক সমস্যা ব্যবস্থাপনা",
+        `<button class="btn alt"
+                 onclick="exportCases()">
+            ↓ Export CSV
+        </button>`
+    ) + metrics() + `
+
+        <div class="grid twocol">
+
+            ${mapCard()}
+            ${chart()}
+
+        </div>
+
+        <div class="card">
+
+            <div class="cardtop">
+
+                <h2>Case Management</h2>
+
+                <div class="filters">
+
+                    <input
+                        class="field search"
+                        id="caseSearch"
+                        placeholder="Search cases"
+                        value="${safe(search)}"
+                        oninput="updateSearch(this.value)">
+
+                    <select
+                        class="field"
+                        style="width:auto"
+                        onchange="filter=this.value;render()">
+
+                        ${["All", ...statuses].map(s => `
+
+                            <option
+                                ${s === filter
+                                ? "selected"
+                                : ""}>
+
+                                ${s}
+
+                            </option>
+
+                        `).join("")}
+
+                    </select>
+
+                </div>
+
+            </div>
+
+            <div id="caseTable">
+                ${table(rows)}
+            </div>
+
+        </div>
+    `;
+}
+
+function updateSearch(value) {
+
+    search = value;
+
+    $("caseTable").innerHTML =
+        table(filteredReports());
+
+}
+
+/* =========================================
+   3. FIELD OFFICER APP
+========================================= */
+
+function field() {
+
+    const tasks = reports.filter(r =>
+
+        [
+            "Assigned",
+            "In progress",
+            "Awaiting verification"
+        ].includes(r.status)
+
+    );
+
+    return header(
+        "Field Operations",
+        "বরাদ্দকৃত কাজ ও সমাধানের প্রমাণ"
+    ) + `
+
+        <div class="grid metrics">
+
+            ${metric(
+                "Assigned",
+                tasks.filter(
+                    r => r.status === "Assigned"
+                ).length,
+                "▤", "#08796c", "Ready to start"
+            )}
+
+            ${metric(
+                "In progress",
+                tasks.filter(
+                    r => r.status === "In progress"
+                ).length,
+                "⚒", "#d97706", "Active work"
+            )}
+
+            ${metric(
+                "Review",
+                tasks.filter(
+                    r => r.status === "Awaiting verification"
+                ).length,
+                "◷", "#2563eb", "Awaiting officer"
+            )}
+
+            ${metric(
+                "Resolved",
+                counts().resolved,
+                "✓", "#059669", "Verified tasks"
+            )}
+
+        </div>
+
+        <div class="grid tasklist">
+
+            ${tasks.length ? tasks.map(r => `
+
+                <article class="card task">
+
+                    <div class="taskheader">
+
+                        <div class="cat-icon">
+                            ${cats[r.category].icon}
+                        </div>
+
+                        <div>
+
+                            <h3>
+                                ${safe(cats[r.category].en)}
+                            </h3>
+
+                            <small>
+                                ${safe(r.id)}
+                            </small>
+
+                        </div>
+
+                        ${badge(r.priority)}
+
+                    </div>
+
+                    <p>
+
+                        📍 ${safe(r.location)}
+
+                        <br>
+
+                        Team:
+                        ${safe(r.assigned || "Unassigned")}
+
+                        <br>
+
+                        Due:
+                        ${safe(r.due || "Not set")}
+
+                    </p>
+
+                    ${badge(r.status)}
+
+                    <div class="progressline">
+
+                        <div style="width:${
+                            [0, 25, 60, 85, 100][
+                                statuses.indexOf(r.status)
+                            ]
+                        }%"></div>
+
+                    </div>
+
+                    <div class="taskactions">
+
+                        <button
+                            class="btn"
+                            onclick="detail('${r.id}')">
+
+                            Update task
+
+                        </button>
+
+                        <button
+                            class="btn alt"
+                            onclick="navigateCase('${r.id}')">
+
+                            📍 Navigation
+
+                        </button>
+
+                    </div>
+
+                </article>
+
+            `).join("") : `
+                <div class="card empty">
+                    No assigned tasks.
+                </div>
+            `}
+
+        </div>
+
+        <p class="footnote">
+
+            Offline prototype: Updates are stored
+            on this browser. No server synchronization.
+
+        </p>
+    `;
+}
+
+/* =========================================
+   4. CENTRAL ADMIN PANEL
+========================================= */
+
+function deptStats() {
+
+    return cats.map((cat, i) => {
+
+        const rows = reports.filter(
+            r => r.category === i
+        );
+
+        const resolved = rows.filter(
+            r => r.status === "Resolved"
+        ).length;
+
+        const percent = rows.length
+            ? Math.round(resolved / rows.length * 100)
+            : 0;
+
+        return `
+            <div class="dept">
+
+                <div>
+
+                    <b>${cat.dept}</b>
+
+                    <span>
+                        ${resolved}/${rows.length}
+                        resolved · ${percent}%
+                    </span>
+
+                </div>
+
+                <div class="progressline">
+
+                    <div style="width:${percent}%"></div>
+
+                </div>
+
+            </div>
+        `;
+
+    }).join("");
+}
+
+function admin() {
+
+    const modules = [
+
+        [
+            "User & Role Management",
+            "Demo role switching",
+            "rolesInfo"
+        ],
+
+        [
+            "AI Model Monitoring",
+            "No AI service connected",
+            "aiInfo"
+        ],
+
+        [
+            "PQC Security Monitoring",
+            "No cryptographic service connected",
+            "pqcInfo"
+        ],
+
+        [
+            "SLA & Escalation",
+            "Inspect due dates",
+            "slaInfo"
+        ]
+
+    ];
+
+    return header(
+        "Central Command",
+        "National oversight & operational monitoring",
+        `<button class="btn alt"
+                 onclick="exportCases()">
+            ↓ Export cases
+        </button>`
+    ) + metrics() + `
+
+        <div class="grid twocol">
+
+            ${mapCard("GIS Heatmap")}
+
+            <div class="card">
+
+                <div class="cardtop">
+
+                    <h2>Department Performance</h2>
+
+                    <small>Demo dataset</small>
+
+                </div>
+
+                ${deptStats()}
+
+            </div>
+
+        </div>
+
+        <div class="grid twocol">
+
+            <div class="card">
+
+                <div class="cardtop">
+                    <h2>System Administration</h2>
+                </div>
+
+                <div class="settingslist">
+
+                    ${modules.map(x => `
+
+                        <div class="setting">
+
+                            <div>
+                                <p>${x[0]}</p>
+                                <small>${x[1]}</small>
+                            </div>
+
+                            <button
+                                class="btn alt small"
+                                onclick="${x[2]}()">
+
+                                View
+
+                            </button>
+
+                        </div>
+
+                    `).join("")}
+
+                </div>
+
+            </div>
+
+            <div class="card">
+
+                <div class="cardtop">
+
+                    <h2>Audit Logs</h2>
+
+                    <small>Browser-only</small>
+
+                </div>
+
+                ${logs.length
+                    ? logs.slice(0, 7).map(l => `
+
+                        <div class="setting">
+                            <div>
+                                <p>${safe(l.message)}</p>
+                                <small>${safe(l.time)}</small>
+                            </div>
+                        </div>
+
+                    `).join("")
+                    : `<div class="empty">
+                        No actions recorded yet.
+                       </div>`}
+
+            </div>
+
+        </div>
+    `;
+}
+
+/* =========================================
+   5. PUBLIC TRANSPARENCY DASHBOARD
+========================================= */
+
+function publicView() {
+
+    const c = counts();
+
+    const percentage = c.total
+        ? Math.round(c.resolved / c.total * 100)
+        : 0;
+
+    const done = reports.filter(
+        r => r.resolvedAt && r.createdAt
+    );
+
+    const avg = done.length
+        ? (
+            done.reduce(
+                (total, r) =>
+                    total + (
+                        new Date(r.resolvedAt) -
+                        new Date(r.createdAt)
+                    ) / 3600000,
+                0
+            ) / done.length
+        ).toFixed(1) + "h"
+        : "N/A";
+
+    return header(
+        "Public Transparency",
+        "নাগরিক সমস্যার সামগ্রিক অগ্রগতি — ব্যক্তিগত তথ্য ছাড়া"
+    ) + `
+
+        <div class="grid metrics">
+
+            ${metric(
+                "মোট রিপোর্ট", c.total,
+                "▤", "#08796c", "Demo records"
+            )}
+
+            ${metric(
+                "সমাধান হয়েছে", c.resolved,
+                "✓", "#059669",
+                percentage + "% resolution rate"
+            )}
+
+            ${metric(
+                "প্রক্রিয়াধীন", c.total - c.resolved,
+                "◷", "#d97706", "Open cases"
+            )}
+
+            ${metric(
+                "গড় সমাধানের সময়", avg,
+                "◴", "#2563eb", "Cases with timestamps"
+            )}
+
+        </div>
+
+        <div class="grid twocol">
+
+            ${chart()}
+
+            <div class="card">
+
+                <div class="cardtop">
+                    <h2>দপ্তরভিত্তিক কার্যকারিতা</h2>
+                </div>
+
+                ${deptStats()}
+
+            </div>
+
+        </div>
+
+        <p class="footnote">
+
+            Public view intentionally excludes individual
+            reports, names, precise locations and evidence.
+
+        </p>
+    `;
+}
+
+/* =========================================
+   Dashboard Rendering System
+========================================= */
+
+function render() {
+
+    const info = roles.find(r => r[0] === role);
+
+    $("crumb").textContent = info[2];
+
+    $("nav").innerHTML = roles.map(
+        ([id, icon, label]) => `
+
+        <button class="navbtn
+            ${role === id ? "active" : ""}"
+
+            onclick="switchRole('${id}')">
+
+            <i>${icon}</i>
+            ${label}
+
+        </button>
+
+    `).join("");
+
+    $("mobileRole").innerHTML = roles.map(
+        ([id, icon, label]) => `
+
+        <option value="${id}"
+            ${id === role ? "selected" : ""}>
+
+            ${label}
+
+        </option>
+
+    `).join("");
+
+    $("mobileRole").onchange = event =>
+        switchRole(event.target.value);
+
+    if (role === "citizen") {
+
+        const links = [
+            ["home", "⌂", "হোম"],
+            ["map", "◎", "ম্যাপ"],
+            ["reports", "▤", "রিপোর্ট"],
+            ["profile", "◉", "প্রোফাইল"]
+        ];
+
+        $("mobilebar").innerHTML = links.map(
+            ([v, icon, label]) => `
+
+            <button
+                class="${v === view ? "active" : ""}"
+                onclick="${
+                    v === "profile"
+                    ? "profile()"
+                    : "setView('" + v + "')"
+                }">
+
+                <span>${icon}</span>
+                ${label}
+
+            </button>
+
+        `).join("");
+
+    } else {
+
+        const labels = {
+            citizen: "Citizen",
+            officer: "Officer",
+            field: "Field",
+            admin: "Admin",
+            public: "Public"
+        };
+
+        $("mobilebar").innerHTML = roles.map(
+            ([id, icon, label]) => `
+
+            <button
+                class="${role === id ? "active" : ""}"
+                onclick="switchRole('${id}')">
+
+                <span>${icon}</span>
+                ${labels[id]}
+
+            </button>
+
+        `).join("");
+
+    }
+
+    const pages = {
+
+        citizen,
+        officer,
+        field,
+        admin,
+        public: publicView
+
+    };
+
+    $("app").innerHTML = pages[role]() + `
+
+        <div class="footnote">
+
+            GovFix AI · UI/UX prototype ·
+            Fictional demo data · No government service connection
+
+        </div>
+    `;
+
+    drawMap();
+}
+
+/* =========================================
+   Citizen Report Submission
+========================================= */
+
+function newReport(category = 0) {
+
+    photo = "";
+
+    modal("নতুন রিপোর্ট করুন", `
+
+        <form id="reportForm">
+
+            <div class="fieldgroup">
+
+                <label for="category">
+                    সমস্যার ধরন
+                </label>
+
+                <select class="field" id="category">
+
+                    ${cats.map((cat, i) => `
+
+                        <option value="${i}"
+                            ${i === category ? "selected" : ""}>
+
+                            ${cat.name}
+
+                        </option>
+
+                    `).join("")}
+
+                </select>
+
+            </div>
+
+            <div class="fieldgroup">
+
+                <label for="description">
+                    সমস্যার বিবরণ
+                </label>
+
+                <textarea
+                    class="field"
+                    id="description"
+                    required
+                    placeholder="আপনার সমস্যাটি বাংলায় লিখুন...">
+                </textarea>
+
+                <div class="row">
+
+                    <button
+                        type="button"
+                        class="btn alt small"
+                        onclick="voice()">
+
+                        🎙 বাংলায় বলুন
+
+                    </button>
+
+                    <button
+                        type="button"
+                        class="btn alt small"
+                        onclick="detect()">
+
+                        ✦ AI category demo
+
+                    </button>
+
+                </div>
+
+                <div class="scan" id="scan"></div>
+
+                <small id="aiResult">
+                    ডেমো: লেখার কীওয়ার্ড থেকে ধরন অনুমান করা হয়।
+                    ছবি বিশ্লেষণ সক্রিয় নয়।
+                </small>
+
+            </div>
+
+            <div class="fieldgroup">
+
+                <label for="photoInput">
+                    ছবি সংযুক্ত করুন (ঐচ্ছিক)
+                </label>
+
+                <input
+                    type="file"
+                    class="field"
+                    id="photoInput"
+                    accept="image/*"
+                    capture="environment">
+
+                <img
+                    class="preview"
+                    id="photoPreview"
+                    alt="Report photo preview">
+
+            </div>
+
+            <div class="fieldgroup">
+
+                <label for="location">
+                    সমস্যার অবস্থান
+                </label>
+
+                <input
+                    class="field"
+                    id="location"
+                    required
+                    placeholder="এলাকা, ওয়ার্ড, ঠিকানা">
+
+                <button
+                    type="button"
+                    class="btn alt small"
+                    onclick="locate()">
+
+                    📍 আমার GPS অবস্থান
+
+                </button>
+
+                <small id="locInfo">
+
+                    শুধু অনুমতি দিলে বর্তমান
+                    স্থানাঙ্ক নেওয়া হবে।
+
+                </small>
+
+            </div>
+
+            <button
+                class="btn"
+                style="width:100%"
+                type="submit">
+
+                রিপোর্ট জমা দিন
+
+            </button>
+
+        </form>
+    `);
+
+    $("photoInput").onchange = async event => {
+
+        try {
+
+            photo = await imageData(
+                event.target.files[0]
+            );
+
+            if (photo) {
+                $("photoPreview").src = photo;
+            } else {
+                $("photoPreview").removeAttribute("src");
+            }
+
+        } catch (error) {
+
+            toast(error.message);
+
+        }
+    };
+
+    $("reportForm").onsubmit = event => {
+
+        event.preventDefault();
+
+        if (
+            !$("description").value.trim() ||
+            !$("location").value.trim()
+        ) {
+
+            toast("বিবরণ ও অবস্থান লিখুন।");
+            return;
+
+        }
+
+        const category = Number(
+            $("category").value
+        );
+
+        const serial = Math.max(
+            15,
+            ...reports.map(
+                r => Number(r.id.split("-").pop()) || 0
+            )
+        ) + 1;
+
+        const id =
+            "GF-" +
+            new Date().getFullYear() +
+            "-" +
+            String(serial).padStart(4, "0");
+
+        const now = new Date().toISOString();
+
+        const r = {
+
+            id,
+            category,
+
+            description:
+                $("description").value.trim(),
+
+            location:
+                $("location").value.trim(),
+
+            priority: cats[category].priority,
+            status: "Pending",
+            date: now.slice(0, 10),
+            createdAt: now,
+            owner: pref.name,
+            assigned: "",
+            photo,
+            feedback: ""
+
+        };
+
+        reports.unshift(r);
+        selected = id;
+
+        audit("Report submitted: " + id);
+
+        closeModal();
+        render();
+
+        toast("রিপোর্ট জমা হয়েছে: " + id);
+
+    };
+}
+
+/* =========================================
+   Image Upload & Compression
+========================================= */
+
+function imageData(file) {
+
+    return new Promise((resolve, reject) => {
+
+        if (!file) return resolve("");
+
+        if (!file.type.startsWith("image/")) {
+
+            return reject(
+                new Error("Please select an image.")
+            );
+
+        }
+
+        if (file.size > 15 * 1024 * 1024) {
+
+            return reject(
+                new Error(
+                    "Choose an image smaller than 15 MB."
+                )
+            );
+
+        }
+
+        const reader = new FileReader();
+
+        reader.onerror = () =>
+            reject(new Error("Could not read image."));
+
+        reader.onload = () => {
+
+            const img = new Image();
+
+            img.onerror = () =>
+                reject(new Error("Unsupported image."));
+
+            img.onload = () => {
+
+                const scale = Math.min(
+                    1,
+                    900 / Math.max(
+                        img.width, img.height
+                    )
+                );
+
+                const canvas =
+                    document.createElement("canvas");
+
+                canvas.width = Math.max(
+                    1, img.width * scale
+                );
+
+                canvas.height = Math.max(
+                    1, img.height * scale
+                );
+
+                canvas.getContext("2d").drawImage(
+                    img,
+                    0,
+                    0,
+                    canvas.width,
+                    canvas.height
+                );
+
+                resolve(
+                    canvas.toDataURL("image/jpeg", 0.7)
+                );
+
+            };
+
+            img.src = reader.result;
+
+        };
+
+        reader.readAsDataURL(file);
+
+    });
+}
+
+/* =========================================
+   AI Category Detection - Keyword Demo
+========================================= */
+
+function detect() {
+
+    const input =
+        $("description").value.toLowerCase();
+
+    if (!input.trim()) {
+
+        toast("আগে সমস্যার বিবরণ লিখুন।");
+        return;
+
+    }
+
+    const scan = $("scan");
+
+    scan.classList.add("scanning");
+
+    setTimeout(() => {
+
+        if (!$("scan")) return;
+
+        scan.classList.remove("scanning");
+
+        const keywords = [
+
+            /রাস্তা|গর্ত|road|pothole/,
+
+            /বর্জ্য|ময়লা|ময়লা|waste|garbage/,
+
+            /পানি|জলাবদ্ধ|flood|water/,
+
+            /লাইট|বাতি|light/
+
+        ];
+
+        const index = keywords.findIndex(
+            word => word.test(input)
+        );
+
+        if (index >= 0) {
+
+            $("category").value = index;
+
+            $("aiResult").textContent =
+                "ডেমো অনুমান: " +
+                cats[index].name +
+                " — জমা দেওয়ার আগে যাচাই করুন।";
+
+        } else {
+
+            $("aiResult").textContent =
+                "ধরন বোঝা যায়নি। নিজে নির্বাচন করুন।";
+
+        }
+
+    }, 650);
+}
+
+/* =========================================
+   Bengali Voice Reporting
+========================================= */
+
+function voice() {
+
+    const Speech =
+        window.SpeechRecognition ||
+        window.webkitSpeechRecognition;
+
+    if (!Speech) {
+
+        toast(
+            "এই ব্রাউজারে voice recognition নেই। বাংলায় লিখুন।"
+        );
+
+        return;
+
+    }
+
+    try {
+
+        voiceSession = new Speech();
+
+        voiceSession.lang = "bn-BD";
+        voiceSession.interimResults = false;
+
+        voiceSession.onresult = event => {
+
+            if ($("description")) {
+
+                $("description").value +=
+
+                    ($("description").value ? " " : "") +
+
+                    event.results[0][0].transcript;
+
+            }
+
+        };
+
+        voiceSession.onerror = () =>
+            toast(
+                "Voice recognition unavailable. Please type."
+            );
+
+        voiceSession.start();
+
+        toast("বাংলায় বলুন…");
+
+    } catch {
+
+        toast("Microphone could not start.");
+
+    }
+}
+
+/* =========================================
+   GPS Location & Navigation
+========================================= */
+
+function locate() {
+
+    if (!navigator.geolocation) {
+
+        toast(
+            "GPS unavailable. Enter location manually."
+        );
+
+        return;
+
+    }
+
+    $("locInfo").textContent =
+        "অবস্থান খোঁজা হচ্ছে…";
+
+    navigator.geolocation.getCurrentPosition(
+
+        position => {
+
+            if (!$("location")) return;
+
+            $("location").value =
+                position.coords.latitude.toFixed(5) +
+                ", " +
+                position.coords.longitude.toFixed(5);
+
+            $("locInfo").textContent =
+                "GPS coordinate added. Accuracy: " +
+                Math.round(position.coords.accuracy) +
+                " m.";
+
+        },
+
+        () => {
+
+            if ($("locInfo")) {
+
+                $("locInfo").textContent =
+                    "GPS অনুমতি বা অবস্থান পাওয়া যায়নি; ঠিকানা লিখুন।";
+
+            }
+
+        },
+
+        {
+            timeout: 10000
+        }
+
+    );
+}
+
+function navigateCase(id) {
+
+    const r = reports.find(x => x.id === id);
+
+    if (r) {
+
+        const url =
+            "https://www.google.com/maps/search/" +
+            "?api=1&query=" +
+            encodeURIComponent(r.location);
+
+        window.open(
+            url,
+            "_blank",
+            "noopener,noreferrer"
+        );
+
+    }
+}
+
+/* =========================================
+   Report Status Management
+========================================= */
+
+function statusChange(r, newStatus) {
+
+    r.status = newStatus;
+
+    if (newStatus === "Resolved") {
+
+        r.resolvedAt = new Date().toISOString();
+
+    }
+
+    audit(newStatus + ": " + r.id);
+
+    closeModal();
+    render();
+
+    toast(newStatus + " · " + r.id);
+}
+
+/* =========================================
+   Case Details, Assignment & Work Completion
+========================================= */
+
+function detail(id) {
+
+    const r = reports.find(x => x.id === id);
+
+    if (!r) return;
+
+    selected = id;
+
+    const bn = role === "citizen";
+
+    let body = `
+
+        <div class="row">
+
+            <div class="cat-icon">
+                ${cats[r.category].icon}
+            </div>
+
+            <div>
+
+                <strong>
+                    ${safe(
+                        bn
+                        ? cats[r.category].name
+                        : cats[r.category].en
+                    )}
+                </strong>
+
+                <br>
+
+                <small>${safe(r.id)}</small>
+
+            </div>
+
+            ${badge(r.priority)}
+            ${badge(r.status, bn)}
+
+        </div>
+
+        <div class="fieldgroup">
+
+            <label>
+                ${bn ? "বিবরণ" : "Description"}
+            </label>
+
+            <p>${safe(r.description)}</p>
+
+            <small>
+                📍 ${safe(r.location)}
+            </small>
+
+            <small>
+
+                Department: ${safe(cats[r.category].dept)}
+                · Team: ${safe(r.assigned || "Unassigned")}
+
+            </small>
+
+        </div>
+
+        ${r.photo ? `
+            <img
+                class="preview"
+                src="${safe(r.photo)}"
+                alt="Citizen report evidence">
+        ` : ""}
+
+        ${timeline(r, bn)}
+    `;
+
+    // Before & After evidence
+
+    if (r.before || r.after) {
+
+        body += `
+            <div class="split">
+
+                ${r.before ? `
+                    <div>
+
+                        <small>Before</small>
+
+                        <img
+                            class="preview"
+                            src="${safe(r.before)}"
+                            alt="Before work">
+
+                    </div>
+                ` : ""}
+
+                ${r.after ? `
+                    <div>
+
+                        <small>After</small>
+
+                        <img
+                            class="preview"
+                            src="${safe(r.after)}"
+                            alt="After work">
+
+                    </div>
+                ` : ""}
+
+            </div>
+        `;
+    }
+
+    // Government officer actions
+
+    if (role === "officer") {
+
+        if (
+            r.status === "Pending" ||
+            r.status === "Assigned"
+        ) {
+
+            body += `
+
+                <form id="assignForm">
+
+                    <div class="split">
+
+                        <div class="fieldgroup">
+
+                            <label>Assign field team</label>
+
+                            <select class="field" id="team">
+
+                                <option>Team A</option>
+                                <option>Team B</option>
+                                <option>Team C</option>
+                                <option>Team D</option>
+
+                            </select>
+
+                        </div>
+
+                        <div class="fieldgroup">
+
+                            <label>Due date</label>
+
+                            <input
+                                class="field"
+                                type="date"
+                                id="due"
+                                required>
+
+                        </div>
+
+                    </div>
+
+                    <button class="btn" type="submit">
+                        Assign case
+                    </button>
+
+                </form>
+            `;
+        }
+
+        if (r.status === "Awaiting verification") {
+
+            body += `
+
+                <div class="row">
+
+                    <button id="verify" class="btn">
+
+                        ✓ Verify & resolve
+
+                    </button>
+
+                    <button id="reject" class="btn alt">
+
+                        Return to field team
+
+                    </button>
+
+                </div>
+            `;
+        }
+
+    }
+
+    // Field officer actions
+
+    if (role === "field") {
+
+        if (r.status === "Assigned") {
+
+            body += `
+                <button class="btn" id="startWork">
+                    Start work
+                </button>
+            `;
+        }
+
+        if (r.status === "In progress") {
+
+            body += `
+
+                <form id="completeForm">
+
+                    <div class="split">
+
+                        <div class="fieldgroup">
+
+                            <label>Before photo</label>
+
+                            <input
+                                type="file"
+                                class="field"
+                                id="before"
+                                accept="image/*"
+                                required>
+
+                        </div>
+
+                        <div class="fieldgroup">
+
+                            <label>After photo</label>
+
+                            <input
+                                type="file"
+                                class="field"
+                                id="after"
+                                accept="image/*"
+                                required>
+
+                        </div>
+
+                    </div>
+
+                    <div class="fieldgroup">
+
+                        <label>Work notes</label>
+
+                        <textarea
+                            class="field"
+                            id="workNotes"
+                            placeholder="Describe completed work"
+                            required></textarea>
+
+                    </div>
+
+                    <button
+                        class="btn"
+                        id="finish"
+                        type="submit">
+
+                        Submit completion request
+
+                    </button>
+
+                </form>
+            `;
+        }
+
+    }
+
+    // Citizen feedback
+
+    if (bn && r.status === "Resolved") {
+
+        body += `
+
+            <form id="feedbackForm">
+
+                <div class="fieldgroup">
+
+                    <label>আপনার মতামত</label>
+
+                    <select class="field" id="rating">
+
+                        <option>5 — খুব সন্তুষ্ট</option>
+                        <option>4 — সন্তুষ্ট</option>
+                        <option>3 — মোটামুটি</option>
+                        <option>2 — অসন্তুষ্ট</option>
+                        <option>1 — খুব অসন্তুষ্ট</option>
+
+                    </select>
+
+                    <textarea
+                        class="field"
+                        id="feedback"
+                        placeholder="মন্তব্য (ঐচ্ছিক)">${safe(
+                            r.feedback || ""
+                        )}</textarea>
+
+                </div>
+
+                <button class="btn" type="submit">
+
+                    মতামত জমা দিন
+
+                </button>
+
+            </form>
+        `;
+    }
+
+    if (r.workNotes) {
+
+        body += `
+            <div class="notice">
+                Work notes: ${safe(r.workNotes)}
+            </div>
+        `;
+    }
+
+    if (r.feedback) {
+
+        body += `
+            <p class="notice">
+                Citizen feedback: ${safe(r.feedback)}
+            </p>
+        `;
+    }
+
+    modal(
+        bn ? "রিপোর্টের বিস্তারিত" : "Case details",
+        body
+    );
+
+    // Handle case assignment
+
+    if ($("assignForm")) {
+
+        $("team").value = r.assigned || "Team A";
+
+        const d = new Date();
+        d.setDate(d.getDate() + 3);
+
+        $("due").value =
+            r.due || d.toISOString().slice(0, 10);
+
+        $("assignForm").onsubmit = event => {
+
+            event.preventDefault();
+
+            r.assigned = $("team").value;
+            r.due = $("due").value;
+
+            statusChange(r, "Assigned");
+
+        };
+
+    }
+
+    // Handle case verification
+
+    if ($("verify")) {
+
+        $("verify").onclick = () =>
+            statusChange(r, "Resolved");
+
+    }
+
+    if ($("reject")) {
+
+        $("reject").onclick = () =>
+            statusChange(r, "In progress");
+
+    }
+
+    if ($("startWork")) {
+
+        $("startWork").onclick = () =>
+            statusChange(r, "In progress");
+
+    }
+
+    // Handle work completion
+
+    if ($("completeForm")) {
+
+        $("completeForm").onsubmit = async event => {
+
+            event.preventDefault();
+
+            $("finish").disabled = true;
+
+            try {
+
+                const before = await imageData(
+                    $("before").files[0]
+                );
+
+                const after = await imageData(
+                    $("after").files[0]
+                );
+
+                if (!before || !after) {
+
+                    throw new Error(
+                        "Both photos required."
+                    );
+
+                }
+
+                r.before = before;
+                r.after = after;
+
+                r.workNotes = $("workNotes").value;
+
+                statusChange(
+                    r,
+                    "Awaiting verification"
+                );
+
+            } catch (error) {
+
+                toast(error.message);
+
+                if ($("finish")) {
+
+                    $("finish").disabled = false;
+
+                }
+            }
+        };
+
+    }
+
+    // Handle citizen feedback
+
+    if ($("feedbackForm")) {
+
+        $("feedbackForm").onsubmit = event => {
+
+            event.preventDefault();
+
+            r.feedback =
+                $("rating").value +
+                ": " +
+                $("feedback").value;
+
+            audit("Feedback submitted: " + id);
+
+            closeModal();
+            render();
+
+            toast(
+                "আপনার মতামতের জন্য ধন্যবাদ।"
+            );
+
+        };
+    }
+}
+
+/* =========================================
+   CSV Report Export
+========================================= */
+
+function exportCases() {
+
+    const rows = [
+
+        [
+            "ID",
+            "Category",
+            "Location",
+            "Priority",
+            "Status",
+            "Team",
+            "Due"
+        ],
+
+        ...reports.map(r => [
+
+            r.id,
+            cats[r.category].en,
+            r.location,
+            r.priority,
+            r.status,
+            r.assigned,
+            r.due || ""
+
+        ])
+
+    ];
+
+    const csv = rows.map(row =>
+
+        row.map(value => {
+
+            let text = String(value ?? "");
+
+            // Reduce spreadsheet formula injection risk
+
+            if (/^[=+@\-\t\r]/.test(text)) {
+
+                text = "'" + text;
+
+            }
+
+            return '"' +
+                text.replaceAll('"', '""') +
+                '"';
+
+        }).join(",")
+
+    ).join("\r\n");
+
+    const a = document.createElement("a");
+
+    const url = URL.createObjectURL(
+
+        new Blob(
+            ["\uFEFF", csv],
+            { type: "text/csv;charset=utf-8" }
+        )
+
+    );
+
+    a.href = url;
+    a.download = "GovFix_Demo_Reports.csv";
+
+    a.click();
+
+    setTimeout(() => {
+        URL.revokeObjectURL(url);
+    }, 1000);
+
+    toast("CSV export generated.");
+}
+
+/* =========================================
+   Notifications & Demo User Profile
+========================================= */
+
+function notifications() {
+
+    modal(
+        "Notifications",
+
+        logs.length
+
+        ? logs.slice(0, 10).map(l => `
+
+            <div class="setting">
+
+                <div>
+                    <p>${safe(l.message)}</p>
+                    <small>${safe(l.time)}</small>
+                </div>
+
+            </div>
+
+        `).join("")
+
+        : `<p class="empty">
+            No new notifications.
+           </p>`
+
+    );
+}
+
+function profile() {
+
+    modal("Profile / Demo Login", `
+
+        <p class="notice">
+
+            This is a local demo profile.
+            No real account, password, or
+            government identity is created.
+
+        </p>
+
+        <form id="profileForm">
+
+            <div class="fieldgroup">
+
+                <label for="name">
+                    Display name
+                </label>
+
+                <input
+                    class="field"
+                    id="name"
+                    value="${safe(pref.name)}"
+                    required>
+
+            </div>
+
+            <div class="fieldgroup">
+
+                <label>Demo workspace</label>
+
+                <select class="field" id="loginRole">
+
+                    ${roles.map(r => `
+
+                        <option
+                            value="${r[0]}"
+                            ${r[0] === role ? "selected" : ""}>
+
+                            ${r[2]}
+
+                        </option>
+
+                    `).join("")}
+
+                </select>
+
+            </div>
+
+            <button type="submit" class="btn">
+
+                Save & continue
+
+            </button>
+
+        </form>
+    `);
+
+    $("profileForm").onsubmit = event => {
+
+        event.preventDefault();
+
+        pref.name =
+            $("name").value.trim() ||
+            "Demo Citizen";
+
+        const r = $("loginRole").value;
+
+        persist();
+        closeModal();
+        switchRole(r);
+
+        toast("Demo profile updated.");
+
+    };
+}
+
+/* =========================================
+   System Settings
+========================================= */
+
+function settings() {
+
+    modal("Appearance & settings", `
+
+        <div class="setting">
+
+            <div>
+                <p>Dark mode</p>
+                <small>Switch color theme</small>
+            </div>
+
+            <input
+                id="darkSetting"
+                type="checkbox"
+                ${pref.dark ? "checked" : ""}>
+
+        </div>
+
+        <div class="setting">
+
+            <div>
+
+                <p>Reduced motion</p>
+                <small>Disable non-essential animation</small>
+
+            </div>
+
+            <input
+                id="motionSetting"
+                type="checkbox"
+                ${pref.reduced ? "checked" : ""}>
+
+        </div>
+
+        <div class="setting">
+
+            <div>
+
+                <p>Reset demo data</p>
+
+                <small>
+                    Remove local reports, evidence and logs
+                </small>
+
+            </div>
+
+            <button
+                class="btn alt small"
+                id="reset">
+
+                Reset
+
+            </button>
+
+        </div>
+    `);
+
+    $("darkSetting").onchange = event => {
+
+        pref.dark = event.target.checked;
+
+        applyTheme();
+        persist();
+
+    };
+
+    $("motionSetting").onchange = event => {
+
+        pref.reduced = event.target.checked;
+
+        applyTheme();
+        persist();
+
+    };
+
+    $("reset").onclick = () => {
+
+        if (confirm("Reset all locally saved demo data?")) {
+
+            reports = JSON.parse(
+                JSON.stringify(defaults)
+            );
+
+            logs = [];
+
+            selected = reports[0]?.id;
+
+            persist();
+
+            closeModal();
+            render();
+
+            toast("Demo data reset.");
+
+        }
+
+    };
+}
+
+/* =========================================
+   Admin Monitoring Modules
+========================================= */
+
+function rolesInfo() {
+
+    modal("User & Role Management", `
+
+        <p class="notice">
+
+            Role switching is for prototype
+            demonstration only.
+
+            Real authentication, authorization and
+            account registration are not implemented.
+
+        </p>
+
+        ${roles.map(r => `
+
+            <div class="setting">
+
+                <p>${safe(r[2])}</p>
+
+                <button
+                    class="btn alt small"
+                    onclick="closeModal();switchRole('${r[0]}')">
+
+                    Open
+
+                </button>
+
+            </div>
+
+        `).join("")}
+    `);
+}
+
+function aiInfo() {
+
+    modal("AI Model Monitoring", `
+
+        <p class="notice">
+
+            AI service: Not connected.
+
+            Citizen reporting uses basic
+            keyword matching.
+
+            Production image classification,
+            model confidence and drift monitoring
+            require a real model and backend.
+
+        </p>
+    `);
+
+}
+
+function pqcInfo() {
+
+    modal("PQC Security Monitoring", `
+
+        <p class="notice">
+
+            PQC service: Not connected.
+
+            This prototype does not implement
+            post-quantum key exchange, encryption,
+            authenticated API access, or
+            cryptographic monitoring.
+
+        </p>
+    `);
+
+}
+
+function slaInfo() {
+
+    const today =
+        new Date().toISOString().slice(0, 10);
+
+    const overdue = reports.filter(
+
+        r => r.due &&
+             r.due < today &&
+             r.status !== "Resolved"
+
+    );
+
+    modal("SLA & Escalation", `
+
+        <p class="notice">
+
+            Local due-date evaluation only.
+            Automated escalation is not connected.
+
+        </p>
+
+        ${overdue.map(r => `
+
+            <div class="setting">
+
+                <p>${safe(r.id)}</p>
+
+                <span class="badge high">
+                    Overdue
+                </span>
+
+            </div>
+
+        `).join("")}
+
+        ${overdue.length ? "" : `
+            <p class="empty">
+                No overdue demo cases.
+            </p>
+        `}
+    `);
+
+}
+
+/* =========================================
+   Initialize GovFix AI
+========================================= */
+
+applyTheme();
+render();
