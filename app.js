@@ -4,6 +4,61 @@
    GovFix AI - Data & Configuration
 ========================================= */
 
+
+const firebaseConfig = {apiKey:"AIzaSyC53AKGT-cELB1iiLqe7Fh0zVsGJ7gFtG0",authDomain:"govfix-ai.firebaseapp.com",projectId:"govfix-ai",storageBucket:"govfix-ai.firebasestorage.app",messagingSenderId:"845996077870",appId:"1:845996077870:web:a9e50e067a1c08dd0a40bf"};
+firebase.initializeApp(firebaseConfig);
+const auth = firebase.auth(), db = firebase.firestore();
+const ADMIN_UID = "hnfSEzgScYPJMCb6eNNkE71Yr6s1";
+const isAdmin = () => auth.currentUser?.uid === ADMIN_UID;
+const allowedRoles = () => auth.currentUser ? roles.filter(r => isAdmin() || ['citizen','public'].includes(r[0])) : [];
+let publicReports = [], privateReports = [], unsub = [], authEpoch = 0;
+function normalize(doc) { const d=doc.data(); return {...d,id:doc.id,createdAt:d.createdAt?.toDate?.().toISOString() || '',date:d.createdAt?.toDate?.().toISOString().slice(0,10) || '',priority:d.priority || cats[d.category]?.priority || 'Low',assigned:d.assigned || '',location:d.location || '',description:d.description || ''}; }
+function refreshReports(){ reports = role === 'public' ? publicReports : role === 'citizen' ? privateReports.filter(r=>r.ownerUid===auth.currentUser?.uid) : isAdmin() ? privateReports : []; }
+function listen(){ const epoch=++authEpoch; unsub.forEach(f=>f()); unsub=[]; privateReports=[]; publicReports=[]; logs=[]; role=isAdmin() ? 'admin' : 'citizen'; view='home'; filter='All'; search=''; selected=undefined; closeModal(); refreshReports(); render();
+ const watch=(q,fn)=>unsub.push(q.onSnapshot(s=>{if(epoch!==authEpoch)return;fn(s);refreshReports();render();},e=>toast('Database: '+e.message)));
+ if (!auth.currentUser) return;
+ watch(db.collection('publicReports'),s=>publicReports=s.docs.filter(d=>/^[A-Za-z0-9_-]+$/.test(d.id)).map(normalize));
+ if(auth.currentUser){const q=db.collection('privateReports');watch(isAdmin()?q:q.where('ownerUid','==',auth.currentUser.uid),s=>privateReports=s.docs.filter(d=>/^[A-Za-z0-9_-]+$/.test(d.id)).map(normalize));}
+ if(isAdmin())watch(db.collection('logs').orderBy('createdAt','desc').limit(50),s=>logs=s.docs.map(d=>d.data()));
+}
+function publicData(r){return {category:r.category,status:r.status,createdAt:r.createdAt,priority:r.priority || cats[r.category].priority};}
+
+async function saveAdmin(r) {
+
+    if (!isAdmin()) {
+        throw Error("Admin only");
+    }
+
+    const ref = db.collection("privateReports").doc(r.id);
+
+    const { id, date, createdAt, ...data } = r;
+
+    const resolvedAt = r.status === "Resolved"
+        ? (r.resolvedAt || new Date().toISOString())
+        : null;
+
+    const batch = db.batch();
+
+    batch.update(ref, {
+        ...data,
+        resolvedAt: resolvedAt
+    });
+
+    batch.update(
+        db.collection("publicReports").doc(id),
+        {
+            status: r.status,
+            priority: r.priority,
+            resolvedAt: resolvedAt
+        }
+    );
+
+    await batch.commit();
+
+}
+
+async function deleteReport(id){if(!isAdmin()||!confirm('Delete report?'))return;try{const b=db.batch();b.delete(db.collection('privateReports').doc(id));b.delete(db.collection('publicReports').doc(id));await b.commit();closeModal();toast('Deleted');}catch(e){toast(e.message);}}
+
 const $ = id => document.getElementById(id);
 
 const roles = [
@@ -126,8 +181,8 @@ function load(key, defaultValue) {
     }
 }
 
-let reports = load("reports", defaults);
-let logs = load("logs", []);
+let reports = [];
+let logs = [];
 
 let pref = load("preferences", {
     dark: false,
@@ -157,44 +212,8 @@ function safe(value) {
     );
 }
 
-function persist() {
-    try {
-        localStorage.setItem(
-            "govfix.reports",
-            JSON.stringify(reports)
-        );
-
-        localStorage.setItem(
-            "govfix.logs",
-            JSON.stringify(logs)
-        );
-
-        localStorage.setItem(
-            "govfix.preferences",
-            JSON.stringify(pref)
-        );
-
-        return true;
-
-    } catch {
-
-        toast(
-            "Storage is full or unavailable. " +
-            "Changes remain in this session."
-        );
-
-        return false;
-    }
-}
-
-function audit(message) {
-    logs.unshift({
-        message,
-        time: new Date().toLocaleString()
-    });
-
-    persist();
-}
+function persist(){try{localStorage.setItem('govfix.preferences',JSON.stringify(pref));return true;}catch{return false;}}
+function audit(message){if(isAdmin())db.collection('logs').add({message,time:new Date().toLocaleString(),createdAt:firebase.firestore.FieldValue.serverTimestamp()}).catch(e=>toast(e.message));}
 
 /* =========================================
    Toast & Modal
@@ -274,7 +293,9 @@ $("theme").onclick = () => {
 
 function switchRole(newRole) {
 
+    if(!allowedRoles().some(r=>r[0]===newRole)){profile();return;}
     role = newRole;
+    refreshReports();
     view = "home";
     filter = "All";
     search = "";
@@ -1430,8 +1451,13 @@ function publicView() {
         ? Math.round(c.resolved / c.total * 100)
         : 0;
 
-    const done = reports.filter(
-        r => r.resolvedAt && r.createdAt
+    const done = reports.filter(r =>
+    r.status === "Resolved" &&
+    r.resolvedAt &&
+    r.createdAt &&
+    Number.isFinite(Date.parse(r.resolvedAt)) &&
+    Number.isFinite(Date.parse(r.createdAt)) &&
+    Date.parse(r.resolvedAt) >= Date.parse(r.createdAt)
     );
 
     const avg = done.length
@@ -1456,7 +1482,7 @@ function publicView() {
 
             ${metric(
                 "মোট রিপোর্ট", c.total,
-                "▤", "#08796c", "Demo records"
+                "▤", "#08796c", "Live records"
             )}
 
             ${metric(
@@ -1493,10 +1519,10 @@ function publicView() {
 
         </div>
 
+        <div class="card"><h2>Public reports</h2>${reports.map(r=>`<div class="reportrow"><div class="info"><strong>${safe(cats[r.category]?.name)}</strong><small>${safe(r.date)}</small></div>${badge(r.status,true)}</div>`).join('')}</div>
         <p class="footnote">
 
-            Public view intentionally excludes individual
-            reports, names, precise locations and evidence.
+            Public view excludes names, precise locations and evidence.
 
         </p>
     `;
@@ -1507,12 +1533,23 @@ function publicView() {
 ========================================= */
 
 function render() {
+    if (!auth.currentUser) {
+        $("nav").innerHTML = "";
+        $("mobileRole").innerHTML = "";
+        $("mobilebar").innerHTML = "";
+        $("crumb").textContent = "Account Access";
+        $("app").innerHTML = `<div class="card" style="max-width:480px;margin:40px auto;text-align:center"><h2>GovFix AI</h2><p style="margin:16px 0">Please log in to continue.</p><button class="btn" onclick="openAuthForm('login')">Login</button> <button class="btn alt" onclick="openAuthForm('register')">Register</button></div>`;
+        return;
+    }
+
+    if(!allowedRoles().some(r=>r[0]===role))role="citizen";
+    refreshReports();
 
     const info = roles.find(r => r[0] === role);
 
     $("crumb").textContent = info[2];
 
-    $("nav").innerHTML = roles.map(
+    $("nav").innerHTML = allowedRoles().map(
         ([id, icon, label]) => `
 
         <button class="navbtn
@@ -1527,7 +1564,7 @@ function render() {
 
     `).join("");
 
-    $("mobileRole").innerHTML = roles.map(
+    $("mobileRole").innerHTML = allowedRoles().map(
         ([id, icon, label]) => `
 
         <option value="${id}"
@@ -1579,7 +1616,7 @@ function render() {
             public: "Public"
         };
 
-        $("mobilebar").innerHTML = roles.map(
+        $("mobilebar").innerHTML = allowedRoles().map(
             ([id, icon, label]) => `
 
             <button
@@ -1610,7 +1647,7 @@ function render() {
         <div class="footnote">
 
             GovFix AI · UI/UX prototype ·
-            Fictional demo data · No government service connection
+            Firebase reports · No government service connection
 
         </div>
     `;
@@ -1623,6 +1660,7 @@ function render() {
 ========================================= */
 
 function newReport(category = 0) {
+    if(!auth.currentUser){profile();return;}
 
     photo = "";
 
@@ -1780,72 +1818,14 @@ function newReport(category = 0) {
         }
     };
 
-    $("reportForm").onsubmit = event => {
-
-        event.preventDefault();
-
-        if (
-            !$("description").value.trim() ||
-            !$("location").value.trim()
-        ) {
-
-            toast("বিবরণ ও অবস্থান লিখুন।");
-            return;
-
-        }
-
-        const category = Number(
-            $("category").value
-        );
-
-        const serial = Math.max(
-            15,
-            ...reports.map(
-                r => Number(r.id.split("-").pop()) || 0
-            )
-        ) + 1;
-
-        const id =
-            "GF-" +
-            new Date().getFullYear() +
-            "-" +
-            String(serial).padStart(4, "0");
-
-        const now = new Date().toISOString();
-
-        const r = {
-
-            id,
-            category,
-
-            description:
-                $("description").value.trim(),
-
-            location:
-                $("location").value.trim(),
-
-            priority: cats[category].priority,
-            status: "Pending",
-            date: now.slice(0, 10),
-            createdAt: now,
-            owner: pref.name,
-            assigned: "",
-            photo,
-            feedback: ""
-
-        };
-
-        reports.unshift(r);
-        selected = id;
-
-        audit("Report submitted: " + id);
-
-        closeModal();
-        render();
-
-        toast("রিপোর্ট জমা হয়েছে: " + id);
-
+    $("reportForm").onsubmit = async event => {
+      event.preventDefault(); const user=auth.currentUser; if(!user){profile();return;}
+      const category=Number($("category").value), description=$("description").value.trim(), location=$("location").value.trim();
+      if(!description||description.length>3000||!location||location.length>300||photo.length>400000){toast('Check description, location and photo size.');return;}
+      const button=event.target.querySelector('[type=submit]');button.disabled=true;
+      try{const ref=db.collection('privateReports').doc(); const r={ownerUid:user.uid,category,description,location,status:'Pending',priority:cats[category].priority,photo,createdAt:firebase.firestore.FieldValue.serverTimestamp()};const batch=db.batch();batch.set(ref,r);batch.set(db.collection('publicReports').doc(ref.id),publicData(r));await batch.commit();selected=ref.id;closeModal();toast('রিপোর্ট জমা হয়েছে: '+ref.id);}catch(e){toast(e.message);button.disabled=false;}
     };
+
 }
 
 /* =========================================
@@ -2128,23 +2108,7 @@ function navigateCase(id) {
    Report Status Management
 ========================================= */
 
-function statusChange(r, newStatus) {
-
-    r.status = newStatus;
-
-    if (newStatus === "Resolved") {
-
-        r.resolvedAt = new Date().toISOString();
-
-    }
-
-    audit(newStatus + ": " + r.id);
-
-    closeModal();
-    render();
-
-    toast(newStatus + " · " + r.id);
-}
+async function statusChange(r,newStatus){if(!isAdmin())return;try{r.status=newStatus;if(newStatus==='Resolved')r.resolvedAt=new Date().toISOString();await saveAdmin(r);audit(newStatus+': '+r.id);closeModal();toast(newStatus);}catch(e){toast(e.message);}}
 
 /* =========================================
    Case Details, Assignment & Work Completion
@@ -2259,7 +2223,7 @@ function detail(id) {
 
     // Government officer actions
 
-    if (role === "officer") {
+    if (isAdmin() && (role === "officer" || role === "admin")) {
 
         if (
             r.status === "Pending" ||
@@ -2411,7 +2375,7 @@ function detail(id) {
 
     // Citizen feedback
 
-    if (bn && r.status === "Resolved") {
+    if (false) {
 
         body += `
 
@@ -2473,6 +2437,7 @@ function detail(id) {
         body
     );
 
+    if(isAdmin()) { const panel=document.createElement('div');panel.innerHTML=`<form id="adminEdit"><label>Description</label><textarea class="field" id="editDesc">${safe(r.description)}</textarea><label>Location</label><input class="field" id="editLoc" value="${safe(r.location)}"><label>Status</label><select class="field" id="editStatus">${statuses.map(v=>`<option ${v===r.status?'selected':''}>${v}</option>`).join('')}</select><label>Priority</label><select class="field" id="editPriority">${['Low','Medium','High'].map(v=>`<option ${v===r.priority?'selected':''}>${v}</option>`).join('')}</select><button class="btn" type="submit">Save changes</button><button class="btn alt" type="button" id="deleteCase">Delete</button></form>`; $('modalbody').append(panel); $('adminEdit').onsubmit=e=>{e.preventDefault();r.description=$('editDesc').value;r.location=$('editLoc').value;r.priority=$('editPriority').value;statusChange(r,$('editStatus').value);};$('deleteCase').onclick=()=>deleteReport(id); }
     // Handle case assignment
 
     if ($("assignForm")) {
@@ -2604,6 +2569,7 @@ function detail(id) {
 ========================================= */
 
 function exportCases() {
+    if(!isAdmin())return;
 
     const rows = [
 
@@ -2708,80 +2674,69 @@ function notifications() {
 }
 
 function profile() {
+    const user = auth.currentUser;
+    if (!user) { openAuthForm(); return; }
+    modal("My Account", `
+        <div class="notice">${isAdmin() ? "Administrator" : "Citizen"}</div>
+        <p><strong>Name:</strong> ${safe(user.displayName || "User")}</p>
+        <p><strong>Email:</strong> ${safe(user.email)}</p>
+        <br><button class="btn" id="logoutBtn">Logout</button>
+    `);
+    $("logoutBtn").onclick = async () => {
+        try { await auth.signOut(); toast("Successfully logged out"); }
+        catch (error) { toast(error.message); }
+    };
+}
 
-    modal("Profile / Demo Login", `
-
-        <p class="notice">
-
-            This is a local demo profile.
-            No real account, password, or
-            government identity is created.
-
-        </p>
-
-        <form id="profileForm">
-
+function openAuthForm(mode = "login") {
+    if (auth.currentUser) { profile(); return; }
+    const registration = mode === "register";
+    modal(registration ? "Citizen Registration" : "GovFix AI — Login", `
+        <form id="authForm">
+            ${registration ? `<div class="fieldgroup">
+                <label for="fullName">Full Name</label>
+                <input class="field" id="fullName" autocomplete="name" maxlength="100" required>
+            </div>` : ""}
             <div class="fieldgroup">
-
-                <label for="name">
-                    Display name
-                </label>
-
-                <input
-                    class="field"
-                    id="name"
-                    value="${safe(pref.name)}"
-                    required>
-
+                <label for="authEmail">Email Address</label>
+                <input class="field" id="authEmail" type="email" autocomplete="email" required>
             </div>
-
             <div class="fieldgroup">
-
-                <label>Demo workspace</label>
-
-                <select class="field" id="loginRole">
-
-                    ${roles.map(r => `
-
-                        <option
-                            value="${r[0]}"
-                            ${r[0] === role ? "selected" : ""}>
-
-                            ${r[2]}
-
-                        </option>
-
-                    `).join("")}
-
-                </select>
-
+                <label for="authPassword">Password</label>
+                <input class="field" id="authPassword" type="password" autocomplete="${registration ? "new-password" : "current-password"}" ${registration ? 'minlength="6"' : ''} required>
             </div>
-
-            <button type="submit" class="btn">
-
-                Save & continue
-
-            </button>
-
+            ${registration ? `<div class="fieldgroup">
+                <label for="confirmPassword">Confirm Password</label>
+                <input class="field" id="confirmPassword" type="password" autocomplete="new-password" minlength="6" required>
+            </div>` : ""}
+            <button class="btn" id="authSubmit" type="submit" style="width:100%">${registration ? "Create Account" : "Login"}</button>
+            <div style="text-align:center;margin-top:18px">
+                ${registration ? "Already have an account?" : "Don't have an account?"}
+                <button class="linkbtn" type="button" onclick="openAuthForm('${registration ? "login" : "register"}')">${registration ? "Login" : "Register"}</button>
+            </div>
         </form>
     `);
-
-    $("profileForm").onsubmit = event => {
-
+    $("authForm").onsubmit = async event => {
         event.preventDefault();
-
-        pref.name =
-            $("name").value.trim() ||
-            "Demo Citizen";
-
-        const r = $("loginRole").value;
-
-        persist();
-        closeModal();
-        switchRole(r);
-
-        toast("Demo profile updated.");
-
+        const email = $("authEmail").value.trim();
+        const password = $("authPassword").value;
+        const name = registration ? $("fullName").value.trim() : "";
+        const button = $("authSubmit");
+        if (registration && !name) { toast("Please enter your full name"); return; }
+        if (registration && password !== $("confirmPassword").value) { toast("Passwords do not match"); return; }
+        button.disabled = true;
+        button.textContent = "Please wait...";
+        try {
+            if (registration) {
+                const result = await auth.createUserWithEmailAndPassword(email, password);
+                try { await result.user.updateProfile({displayName: name}); }
+                catch (error) { toast("Account created, but name could not be saved: " + error.message); return; }
+            } else {
+                await auth.signInWithEmailAndPassword(email, password);
+            }
+            toast(registration ? "Registration successful" : isAdmin() ? "Welcome, Administrator" : "Welcome, Citizen");
+        } catch (error) { toast(error.message); }
+        finally { if (button.isConnected) { button.disabled = false; button.textContent = registration ? "Create Account" : "Login"; } }
     };
 }
 
@@ -2864,28 +2819,8 @@ function settings() {
 
     };
 
-    $("reset").onclick = () => {
+    $("reset").closest('.setting').remove();
 
-        if (confirm("Reset all locally saved demo data?")) {
-
-            reports = JSON.parse(
-                JSON.stringify(defaults)
-            );
-
-            logs = [];
-
-            selected = reports[0]?.id;
-
-            persist();
-
-            closeModal();
-            render();
-
-            toast("Demo data reset.");
-
-        }
-
-    };
 }
 
 /* =========================================
@@ -2906,7 +2841,7 @@ function rolesInfo() {
 
         </p>
 
-        ${roles.map(r => `
+        ${allowedRoles().map(r => `
 
             <div class="setting">
 
@@ -3015,3 +2950,4 @@ function slaInfo() {
 
 applyTheme();
 render();
+auth.onAuthStateChanged(listen);
