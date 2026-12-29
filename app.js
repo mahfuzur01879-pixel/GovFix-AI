@@ -35,7 +35,7 @@ async function saveAdmin(r) {
 
     const resolvedAt = r.status === "Resolved"
         ? (r.resolvedAt || new Date().toISOString())
-        : null;
+        : "";
 
     const batch = db.batch();
 
@@ -48,8 +48,7 @@ async function saveAdmin(r) {
         db.collection("publicReports").doc(id),
         {
             status: r.status,
-            priority: r.priority,
-            resolvedAt: resolvedAt
+            priority: r.priority
         }
     );
 
@@ -1661,6 +1660,7 @@ function render() {
 
 function newReport(category = 0) {
     if(!auth.currentUser){profile();return;}
+    if(!auth.currentUser.emailVerified){toast("Verify your email before submitting a report.");profile();return;}
 
     photo = "";
 
@@ -1820,6 +1820,7 @@ function newReport(category = 0) {
 
     $("reportForm").onsubmit = async event => {
       event.preventDefault(); const user=auth.currentUser; if(!user){profile();return;}
+      if(!user.emailVerified){toast("Verify your email first.");profile();return;}
       const category=Number($("category").value), description=$("description").value.trim(), location=$("location").value.trim();
       if(!description||description.length>3000||!location||location.length>300||photo.length>400000){toast('Check description, location and photo size.');return;}
       const button=event.target.querySelector('[type=submit]');button.disabled=true;
@@ -2673,15 +2674,132 @@ function notifications() {
     );
 }
 
+// Email delivery: one active request per user, with a persistent local cooldown.
+const verificationRequests = new Map();
+const verificationDeadlines = new Map();
+const verificationFeedback = new Map();
+const VERIFY_COOLDOWN = 60000;
+
+function verificationRemaining(uid) {
+    let stored = 0;
+    try { stored = Number(localStorage.getItem("govfix.verifyUntil." + uid)) || 0; }
+    catch (_) {}
+    return Math.max(0, Math.ceil((Math.max(stored, verificationDeadlines.get(uid) || 0) - Date.now()) / 1000));
+}
+
+function setVerificationCooldown(uid) {
+    const until = Date.now() + VERIFY_COOLDOWN;
+    verificationDeadlines.set(uid, until);
+    try { localStorage.setItem("govfix.verifyUntil." + uid, String(until)); }
+    catch (_) {}
+}
+
+function verificationError(error) {
+    switch (error?.code) {
+        case "auth/too-many-requests": return "Too many requests. Please wait before trying again.";
+        case "auth/network-request-failed": return "Network problem. Check your connection and try again.";
+        case "auth/user-token-expired":
+        case "auth/user-disabled":
+        case "auth/requires-recent-login": return "Please sign in again before requesting verification.";
+        default: return "Email request failed. Please try again later.";
+    }
+}
+
+function requestVerification(user) {
+    const uid = user.uid;
+    if (auth.currentUser?.uid !== uid || user.emailVerified) return Promise.resolve(false);
+    if (verificationRequests.has(uid)) return verificationRequests.get(uid);
+    if (verificationRemaining(uid)) return Promise.resolve(false);
+
+    // Lock immediately, including while Firebase is processing the request.
+    setVerificationCooldown(uid);
+    verificationFeedback.set(uid, { state: "sending", text: "Sending verification email..." });
+    const request = (async () => {
+        try {
+            await user.sendEmailVerification();
+            verificationFeedback.set(uid, { state: "sent", text: "Email request successful. Check Inbox, Spam or Promotions." });
+            return true;
+        } catch (error) {
+            verificationFeedback.set(uid, { state: "error", text: verificationError(error) });
+            if (error?.code === "auth/too-many-requests") setVerificationCooldown(uid);
+            console.warn("Email verification request failed:", error?.code);
+            return false;
+        }
+    })();
+    verificationRequests.set(uid, request);
+    request.finally(() => { verificationRequests.delete(uid); });
+    return request;
+}
+
 function profile() {
     const user = auth.currentUser;
     if (!user) { openAuthForm(); return; }
     modal("My Account", `
         <div class="notice">${isAdmin() ? "Administrator" : "Citizen"}</div>
-        <p><strong>Name:</strong> ${safe(user.displayName || "User")}</p>
-        <p><strong>Email:</strong> ${safe(user.email)}</p>
-        <br><button class="btn" id="logoutBtn">Logout</button>
+        <p class="verify-account"><strong>Name:</strong> ${safe(user.displayName || "User")}</p>
+        <p class="verify-account"><strong>Email:</strong> ${safe(user.email)}</p>
+        <section class="verify-panel">
+            <div class="verify-heading">
+                <span class="verify-icon" aria-hidden="true">${user.emailVerified ? "✓" : "✉"}</span>
+                <div><strong>Email status</strong>
+                <div class="verify-state ${user.emailVerified ? "verified" : "unverified"}">${user.emailVerified ? "Verified" : "Not verified"}</div></div>
+            </div>
+            ${user.emailVerified ? '<p>Your email is verified. You can submit reports.</p>' : `
+                <p>Verify your email before submitting new reports. Check Inbox, Spam and Promotions for the link.</p>
+                <p id="verificationFeedback" class="verify-feedback" role="status" aria-live="polite"></p>
+                <div class="verify-actions">
+                    <button class="btn alt" id="resendVerification" type="button">Resend verification email</button>
+                    <button class="btn" id="refreshVerification" type="button">I have verified — Refresh</button>
+                </div>
+            `}
+        </section>
+        <button class="btn alt" id="logoutBtn" type="button">Logout</button>
     `);
+
+    const resend = $("resendVerification");
+    const feedback = $("verificationFeedback");
+    if (resend && feedback) {
+        const sync = () => {
+            if (!resend.isConnected || auth.currentUser?.uid !== user.uid) return false;
+            const pending = verificationRequests.has(user.uid);
+            const seconds = verificationRemaining(user.uid);
+            const info = verificationFeedback.get(user.uid);
+            resend.disabled = pending || seconds > 0 || user.emailVerified;
+            resend.textContent = pending ? "Sending email..." : seconds > 0
+                ? "Resend in " + Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0")
+                : "Resend verification email";
+            resend.classList.toggle("verify-sending", pending);
+            resend.setAttribute("aria-busy", String(pending));
+            const message = info?.text || "Open the verification link, then refresh your status here.";
+            if (feedback.textContent !== message) feedback.textContent = message;
+            feedback.dataset.state = info?.state || "idle";
+            return true;
+        };
+        sync();
+        const timer = setInterval(() => { if (!sync()) clearInterval(timer); }, 250);
+        resend.onclick = async () => {
+            const request = requestVerification(user);
+            sync();
+            await request;
+            sync();
+        };
+    }
+
+    if ($("refreshVerification")) $("refreshVerification").onclick = async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        button.textContent = "Checking verification...";
+        try {
+            await user.reload();
+            if (auth.currentUser?.uid !== user.uid) return;
+            await user.getIdToken(true);
+            if (auth.currentUser?.uid !== user.uid) return;
+            if (button.isConnected) profile();
+            toast(user.emailVerified ? "Email verified successfully" : "Email not verified yet. Open the link first.");
+        } catch (error) { toast(verificationError(error)); }
+        finally { if (button.isConnected) { button.disabled = false; button.textContent = "I have verified — Refresh"; } }
+    };
+
     $("logoutBtn").onclick = async () => {
         try { await auth.signOut(); toast("Successfully logged out"); }
         catch (error) { toast(error.message); }
@@ -2703,11 +2821,11 @@ function openAuthForm(mode = "login") {
             </div>
             <div class="fieldgroup">
                 <label for="authPassword">Password</label>
-                <input class="field" id="authPassword" type="password" autocomplete="${registration ? "new-password" : "current-password"}" ${registration ? 'minlength="6"' : ''} required>
+                <input class="field" id="authPassword" type="password" autocomplete="${registration ? "new-password" : "current-password"}" ${registration ? 'minlength="12"' : ''} required>
             </div>
             ${registration ? `<div class="fieldgroup">
                 <label for="confirmPassword">Confirm Password</label>
-                <input class="field" id="confirmPassword" type="password" autocomplete="new-password" minlength="6" required>
+                <input class="field" id="confirmPassword" type="password" autocomplete="new-password" minlength="12" required>
             </div>` : ""}
             <button class="btn" id="authSubmit" type="submit" style="width:100%">${registration ? "Create Account" : "Login"}</button>
             <div style="text-align:center;margin-top:18px">
@@ -2729,10 +2847,20 @@ function openAuthForm(mode = "login") {
         try {
             if (registration) {
                 const result = await auth.createUserWithEmailAndPassword(email, password);
-                try { await result.user.updateProfile({displayName: name}); }
-                catch (error) { toast("Account created, but name could not be saved: " + error.message); return; }
+                // Begin email submission immediately, not after the profile update.
+                const delivery = requestVerification(result.user);
+                const nameUpdate = result.user.updateProfile({displayName: name})
+                    .catch(error => { console.warn("Profile update failed", error.code); });
+                const [sent] = await Promise.all([delivery, nameUpdate]);
+                if (auth.currentUser?.uid === result.user.uid) {
+                    profile();
+                    toast(sent ? "Account created. Check Inbox or Spam for verification." :
+                        "Account created. Check My Account to retry email verification.");
+                }
+                return;
             } else {
-                await auth.signInWithEmailAndPassword(email, password);
+                const result = await auth.signInWithEmailAndPassword(email, password);
+                if (!result.user.emailVerified) { profile(); toast("Please verify your email before submitting reports."); return; }
             }
             toast(registration ? "Registration successful" : isAdmin() ? "Welcome, Administrator" : "Welcome, Citizen");
         } catch (error) { toast(error.message); }

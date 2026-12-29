@@ -1285,3 +1285,26 @@ body.reduced *::after {
     animation-duration: 0.01ms !important;
     transition: none !important;
 }
+
+/* Phase 2: email verification panel — scoped to account modal */
+.verify-account { margin: 10px 0; overflow-wrap: anywhere; }
+.verify-panel { display: grid; gap: 12px; padding: 16px; margin: 16px 0; border: 1px solid var(--line); background: var(--bg); border-radius: 13px; }
+.verify-heading { display: flex; gap: 12px; align-items: center; }
+.verify-icon { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 44px; border-radius: 12px; background: #d8eee8; color: #08796c; font-size: 23px; font-weight: 800; }
+.verify-state { font-weight: 700; margin-top: 3px; }
+.verify-state.verified { color: #047857; }
+.verify-state.unverified { color: #946000; }
+.dark .verify-state.verified { color: #65dfbd; }
+.dark .verify-state.unverified { color: #ffcf75; }
+.verify-panel p { line-height: 1.55; }
+.verify-feedback { color: var(--muted); font-size: 13px; min-height: 2em; }
+.verify-feedback[data-state="sent"] { color: #047857; }
+.verify-feedback[data-state="error"] { color: #b91c1c; }
+.dark .verify-feedback[data-state="sent"] { color: #65dfbd; }
+.dark .verify-feedback[data-state="error"] { color: #fca5a5; }
+.verify-actions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.verify-actions .btn { width: 100%; white-space: normal; text-align: center; min-height: 44px; }
+.verify-sending::before { content: ""; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: verify-spin .7s linear infinite; }
+@keyframes verify-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .verify-sending::before { animation: none; } }
+body.reduced .verify-sending::before { animation: none; }
