@@ -6,12 +6,40 @@
 
 
 const firebaseConfig = {apiKey:"AIzaSyC53AKGT-cELB1iiLqe7Fh0zVsGJ7gFtG0",authDomain:"govfix-ai.firebaseapp.com",projectId:"govfix-ai",storageBucket:"govfix-ai.firebasestorage.app",messagingSenderId:"845996077870",appId:"1:845996077870:web:a9e50e067a1c08dd0a40bf"};
-firebase.initializeApp(firebaseConfig);
+// Explicit local-only emulator mode; never switches the hosted website to test services.
+const localEmulator = ["localhost", "127.0.0.1"].includes(location.hostname)
+    && new URLSearchParams(location.search).get("emulator") === "1";
+// Production rollout switch: keep false until billing and real SMS tests are approved.
+const PRODUCTION_PHONE_ENABLED = false;
+const phoneAuthEnabled = localEmulator || PRODUCTION_PHONE_ENABLED;
+let authReady = false;
+let authBusy = false;
+firebase.initializeApp(localEmulator ? {
+    apiKey: "demo-local-key", authDomain: "demo-govfix-ai.firebaseapp.com", projectId: "demo-govfix-ai"
+} : firebaseConfig);
 const auth = firebase.auth(), db = firebase.firestore();
+if (localEmulator) {
+    auth.useEmulator("http://127.0.0.1:9099");
+    db.useEmulator("127.0.0.1", 8080);
+}
 const ADMIN_UID = "hnfSEzgScYPJMCb6eNNkE71Yr6s1";
-const isAdmin = () => auth.currentUser?.uid === ADMIN_UID;
+let adminSessionAllowed = false;
+const isAdmin = () => auth.currentUser?.uid === ADMIN_UID && adminSessionAllowed;
 const allowedRoles = () => auth.currentUser ? roles.filter(r => isAdmin() || ['citizen','public'].includes(r[0])) : [];
 let publicReports = [], privateReports = [], unsub = [], authEpoch = 0;
+let phoneFlow = null;
+const phoneDeadlines = new Map();
+const PHONE_COOLDOWN = 60000;
+function normalizeBDPhone(value) {
+    const latin = String(value ?? "").replace(/[০-৯]/g, c => String("০১২৩৪৫৬৭৮৯".indexOf(c)));
+    const compact = latin.trim().replace(/[\s()-]/g, "");
+    const number = /^01[0-9]{9}$/.test(compact) ? "+88" + compact
+        : /^8801[0-9]{9}$/.test(compact) ? "+" + compact : compact;
+    return /^\+8801[0-9]{9}$/.test(number) ? number : null;
+}
+function canSubmitReport(user) {
+    return !!user && (user.emailVerified === true || (!user.email && !!normalizeBDPhone(user.phoneNumber)));
+}
 function normalize(doc) { const d=doc.data(); return {...d,id:doc.id,createdAt:d.createdAt?.toDate?.().toISOString() || '',date:d.createdAt?.toDate?.().toISOString().slice(0,10) || '',priority:d.priority || cats[d.category]?.priority || 'Low',assigned:d.assigned || '',location:d.location || '',description:d.description || ''}; }
 function refreshReports(){ reports = role === 'public' ? publicReports : role === 'citizen' ? privateReports.filter(r=>r.ownerUid===auth.currentUser?.uid) : isAdmin() ? privateReports : []; }
 function listen(){ const epoch=++authEpoch; unsub.forEach(f=>f()); unsub=[]; privateReports=[]; publicReports=[]; logs=[]; role=isAdmin() ? 'admin' : 'citizen'; view='home'; filter='All'; search=''; selected=undefined; closeModal(); refreshReports(); render();
@@ -231,6 +259,7 @@ function toast(message) {
 }
 
 function modal(title, body) {
+    disposePhoneFlow();
 
     $("modalTitle").textContent = title;
     $("modalbody").innerHTML = body;
@@ -244,6 +273,8 @@ function modal(title, body) {
 }
 
 function closeModal() {
+    if (phoneFlow?.confirming && !auth.currentUser) return;
+    disposePhoneFlow();
 
     $("modalback").classList.remove("show");
     $("modalbody").innerHTML = "";
@@ -1532,14 +1563,20 @@ function publicView() {
 ========================================= */
 
 function render() {
-    if (!auth.currentUser) {
+    if (!authReady || !auth.currentUser) {
+        document.body.classList.add("auth-screen");
         $("nav").innerHTML = "";
         $("mobileRole").innerHTML = "";
         $("mobilebar").innerHTML = "";
         $("crumb").textContent = "Account Access";
-        $("app").innerHTML = `<div class="card" style="max-width:480px;margin:40px auto;text-align:center"><h2>GovFix AI</h2><p style="margin:16px 0">Please log in to continue.</p><button class="btn" onclick="openAuthForm('login')">Login</button> <button class="btn alt" onclick="openAuthForm('register')">Register</button></div>`;
+        if (!authReady) {
+            $("app").innerHTML = '<div class="auth-loading" role="status"><div class="auth-loading-dot"></div>অ্যাকাউন্ট যাচাই করা হচ্ছে…</div>';
+        } else {
+            renderAuthHome();
+        }
         return;
     }
+    document.body.classList.remove("auth-screen");
 
     if(!allowedRoles().some(r=>r[0]===role))role="citizen";
     refreshReports();
@@ -1660,7 +1697,7 @@ function render() {
 
 function newReport(category = 0) {
     if(!auth.currentUser){profile();return;}
-    if(!auth.currentUser.emailVerified){toast("Verify your email before submitting a report.");profile();return;}
+    if(!canSubmitReport(auth.currentUser)){toast("Verify your email or sign in with a verified phone before submitting a report.");profile();return;}
 
     photo = "";
 
@@ -1820,7 +1857,7 @@ function newReport(category = 0) {
 
     $("reportForm").onsubmit = async event => {
       event.preventDefault(); const user=auth.currentUser; if(!user){profile();return;}
-      if(!user.emailVerified){toast("Verify your email first.");profile();return;}
+      if(!canSubmitReport(user)){toast("Verify your account first.");profile();return;}
       const category=Number($("category").value), description=$("description").value.trim(), location=$("location").value.trim();
       if(!description||description.length>3000||!location||location.length>300||photo.length>400000){toast('Check description, location and photo size.');return;}
       const button=event.target.querySelector('[type=submit]');button.disabled=true;
@@ -2707,7 +2744,7 @@ function verificationError(error) {
 
 function requestVerification(user) {
     const uid = user.uid;
-    if (auth.currentUser?.uid !== uid || user.emailVerified) return Promise.resolve(false);
+    if (auth.currentUser?.uid !== uid || !user.email || user.emailVerified) return Promise.resolve(false);
     if (verificationRequests.has(uid)) return verificationRequests.get(uid);
     if (verificationRemaining(uid)) return Promise.resolve(false);
 
@@ -2737,8 +2774,13 @@ function profile() {
     modal("My Account", `
         <div class="notice">${isAdmin() ? "Administrator" : "Citizen"}</div>
         <p class="verify-account"><strong>Name:</strong> ${safe(user.displayName || "User")}</p>
-        <p class="verify-account"><strong>Email:</strong> ${safe(user.email)}</p>
+        ${user.email ? `<p class="verify-account"><strong>Email:</strong> ${safe(user.email)}</p>` : ""}
+        ${user.phoneNumber ? `<p class="verify-account"><strong>Phone:</strong> ${safe(user.phoneNumber)}</p>
         <section class="verify-panel">
+            <div class="verify-heading"><span class="verify-icon" aria-hidden="true">✓</span><div><strong>Phone status</strong><div class="verify-state verified">Verified</div></div></div>
+            <p>${user.email ? "Phone is linked. Email verification remains available." : "Your phone is verified. You can submit reports."}</p>
+        </section>` : ""}
+        ${user.email ? `<section class="verify-panel">
             <div class="verify-heading">
                 <span class="verify-icon" aria-hidden="true">${user.emailVerified ? "✓" : "✉"}</span>
                 <div><strong>Email status</strong>
@@ -2752,7 +2794,7 @@ function profile() {
                     <button class="btn" id="refreshVerification" type="button">I have verified — Refresh</button>
                 </div>
             `}
-        </section>
+        </section>` : ""}
         <button class="btn alt" id="logoutBtn" type="button">Logout</button>
     `);
 
@@ -2806,44 +2848,177 @@ function profile() {
     };
 }
 
+/* Unified account access — one screen, two modes, two methods */
+function renderAuthHome() {
+    if ($("authPanel")) return;
+    $("app").innerHTML = `
+        <div class="auth-shell">
+            <aside class="auth-intro">
+                <div class="auth-brand"><span class="auth-mark" aria-hidden="true">GF</span><span><strong>GovFix AI</strong><small>Citizen Service Platform</small></span></div>
+                <div class="auth-intro-content">
+                    <div class="auth-intro-line"></div>
+                    <h1>নাগরিক সেবায়<br>এক নতুন সংযোগ।</h1>
+                    <p>সমস্যা জানান, অগ্রগতি অনুসরণ করুন এবং সমাধানের তথ্য এক জায়গায় পান।</p>
+                    <ul class="auth-benefits">
+                        <li><span aria-hidden="true">↗</span><div><strong>সমস্যা জানান</strong><small>রাস্তা, বর্জ্য, জলাবদ্ধতা ও স্ট্রিট লাইট</small></div></li>
+                        <li><span aria-hidden="true">◎</span><div><strong>রিপোর্ট ট্র্যাক করুন</strong><small>নিজের রিপোর্টের বর্তমান অবস্থা দেখুন</small></div></li>
+                        <li><span aria-hidden="true">✓</span><div><strong>সুরক্ষিত অ্যাকাউন্ট</strong><small>যাচাইকৃত অ্যাকাউন্ট ও ব্যক্তিগত রিপোর্ট</small></div></li>
+                    </ul>
+                </div>
+                <p class="auth-intro-footer">GovFix AI · Prototype · সরকারি সেবার সঙ্গে সরাসরি সংযুক্ত নয়</p>
+            </aside>
+            <section class="auth-main" aria-label="Account access">
+                <header class="auth-header">
+                    <div class="auth-mobile-brand"><span class="auth-mark" aria-hidden="true">GF</span><strong>GovFix AI</strong></div>
+                    <button class="auth-theme" id="authTheme" type="button" aria-label="Toggle dark mode" title="Light / Dark mode">☾</button>
+                </header>
+                <div class="auth-card">
+                    <div id="authPanel"></div>
+                </div>
+                <footer class="auth-footer">GovFix AI <span>•</span> নাগরিক সেবা প্ল্যাটফর্ম</footer>
+            </section>
+        </div>`;
+    $("authTheme").onclick = () => {
+        pref.dark = !pref.dark;
+        applyTheme();
+        persist();
+        $("authTheme").textContent = pref.dark ? "☀" : "☾";
+        $("authTheme").setAttribute("aria-pressed", String(pref.dark));
+    };
+    $("authTheme").textContent = pref.dark ? "☀" : "☾";
+    $("authTheme").setAttribute("aria-pressed", String(pref.dark));
+    openAuthForm("login");
+}
+
+function authSurface(mode, method, body) {
+    disposePhoneFlow();
+    if (!$("authPanel")) return false;
+    const registration = mode === "register";
+    $("authPanel").innerHTML = `
+        <div class="auth-heading">
+            <h2>${registration ? "নতুন অ্যাকাউন্ট তৈরি করুন" : "স্বাগতম"}</h2>
+            <p>${registration ? "নাগরিক সেবা পেতে আপনার অ্যাকাউন্ট তৈরি করুন।" : "GovFix AI অ্যাকাউন্টে লগইন করুন।"}</p>
+        </div>
+        <div class="auth-modes" role="group" aria-label="Account action">
+            <button type="button" data-auth-tab class="${!registration ? "selected" : ""}" aria-pressed="${!registration}" onclick="${method === "phone" ? "openPhoneAuth" : "openAuthForm"}('login')">লগইন</button>
+            <button type="button" data-auth-tab class="${registration ? "selected" : ""}" aria-pressed="${registration}" onclick="${method === "phone" ? "openPhoneAuth" : "openAuthForm"}('register')">রেজিস্ট্রেশন</button>
+        </div>
+        <div class="auth-methods" role="group" aria-label="Authentication method">
+            <button id="authEmailMethod" data-auth-tab class="${method === "email" ? "selected" : ""}" type="button" aria-pressed="${method === "email"}" onclick="openAuthForm('${mode}')"><span aria-hidden="true">✉</span> Email</button>
+            <button id="authPhoneMethod" data-auth-tab ${phoneAuthEnabled ? "" : "disabled"} class="${method === "phone" ? "selected" : ""}" type="button" aria-pressed="${method === "phone"}" onclick="openPhoneAuth('${mode}')"><span aria-hidden="true">☎</span> Phone OTP</button>
+        </div>
+        ${!phoneAuthEnabled ? '<p class="auth-unavailable">মোবাইল OTP সেবা পরবর্তীতে চালু হবে। এখন Email ব্যবহার করুন।</p>' : ""}
+        ${body}
+        <p class="auth-admin-note">Admin ও Citizen একই লগইন ব্যবহার করেন। অ্যাকাউন্টের অনুমতি অনুযায়ী পোর্টাল খুলবে।</p>`;
+    return true;
+}
+
+function syncAuthTabs() {
+    const busy = authBusy || !!phoneFlow?.sending || !!phoneFlow?.confirming;
+    document.querySelectorAll("[data-auth-tab]").forEach(button => {
+        button.disabled = busy || (button.id === "authPhoneMethod" && !phoneAuthEnabled);
+    });
+}
+
+function setAuthFeedback(message) {
+    const element = $("authFeedback");
+    if (element) element.textContent = message;
+}
+
+function authFormError(error) {
+    switch (error?.code) {
+        case "auth/invalid-credential":
+        case "auth/wrong-password":
+        case "auth/user-not-found":
+        case "auth/invalid-login-credentials": return "ইমেইল বা পাসওয়ার্ড সঠিক নয়।";
+        case "auth/email-already-in-use": return "এই ইমেইলে অ্যাকাউন্ট রয়েছে। লগইন করুন।";
+        case "auth/weak-password":
+        case "auth/password-does-not-meet-requirements": return "পাসওয়ার্ডটি নিরাপত্তা নীতির শর্ত পূরণ করছে না।";
+        case "auth/invalid-email": return "সঠিক ইমেইল ঠিকানা দিন।";
+        case "auth/user-disabled": return "অ্যাকাউন্টটি নিষ্ক্রিয়।";
+        case "auth/too-many-requests": return "অনেকবার চেষ্টা হয়েছে। কিছুক্ষণ পর আবার চেষ্টা করুন।";
+        case "auth/network-request-failed": return "ইন্টারনেট সংযোগ পরীক্ষা করুন।";
+        default: return "অ্যাকাউন্ট যাচাই করা যায়নি। আবার চেষ্টা করুন।";
+    }
+}
+
+// The meter is guidance only. Firebase enforces the actual project password policy.
+function passwordScore(value) {
+    if (!value) return 0;
+    if (value.length < 12) return 1;
+    return Math.min(4, 1 + Number(/[a-z]/.test(value) && /[A-Z]/.test(value))
+        + Number(/[0-9]/.test(value)) + Number(/[^A-Za-z0-9]/.test(value)));
+}
+
+function setupPasswordControls(registration) {
+    document.querySelectorAll("[data-password-toggle]").forEach(button => {
+        button.onclick = () => {
+            const input = $(button.dataset.passwordToggle);
+            const reveal = input.type === "password";
+            input.type = reveal ? "text" : "password";
+            button.textContent = reveal ? "Hide" : "Show";
+            button.setAttribute("aria-pressed", String(reveal));
+            button.setAttribute("aria-label", reveal ? "Hide password" : "Show password");
+        };
+    });
+    if (!registration) return;
+    const input = $("authPassword");
+    const confirm = $("confirmPassword");
+    const update = () => {
+        const score = passwordScore(input.value);
+        $("passwordMeter").dataset.score = String(score);
+        $("passwordHint").textContent = ["কমপক্ষে ১২ অক্ষর ব্যবহার করুন।", "আরও দীর্ঘ ও বৈচিত্র্যময় পাসওয়ার্ড দিন।", "পাসওয়ার্ড আরও শক্তিশালী করুন।", "ভালো পাসওয়ার্ড", "শক্তিশালী পাসওয়ার্ড"][score];
+        confirm.setCustomValidity(confirm.value && confirm.value !== input.value ? "দুটি পাসওয়ার্ড মিলছে না।" : "");
+    };
+    input.oninput = update;
+    confirm.oninput = update;
+    update();
+}
+
 function openAuthForm(mode = "login") {
     if (auth.currentUser) { profile(); return; }
+    if (authBusy || phoneFlow?.sending || phoneFlow?.confirming) return;
+    mode = mode === "register" ? "register" : "login";
     const registration = mode === "register";
-    modal(registration ? "Citizen Registration" : "GovFix AI — Login", `
+    if (!authSurface(mode, "email", `
         <form id="authForm">
             ${registration ? `<div class="fieldgroup">
-                <label for="fullName">Full Name</label>
-                <input class="field" id="fullName" autocomplete="name" maxlength="100" required>
+                <label for="fullName">পুরো নাম</label>
+                <input class="field" id="fullName" autocomplete="name" placeholder="আপনার নাম" maxlength="100" required>
             </div>` : ""}
             <div class="fieldgroup">
-                <label for="authEmail">Email Address</label>
-                <input class="field" id="authEmail" type="email" autocomplete="email" required>
+                <label for="authEmail">ইমেইল ঠিকানা</label>
+                <input class="field" id="authEmail" type="email" autocomplete="email" placeholder="name@example.com" required>
             </div>
             <div class="fieldgroup">
-                <label for="authPassword">Password</label>
-                <input class="field" id="authPassword" type="password" autocomplete="${registration ? "new-password" : "current-password"}" ${registration ? 'minlength="12"' : ''} required>
+                <label for="authPassword">পাসওয়ার্ড</label>
+                <div class="auth-password-wrap"><input class="field" id="authPassword" type="password" autocomplete="${registration ? "new-password" : "current-password"}" ${registration ? 'minlength="12" aria-describedby="passwordHint"' : ''} placeholder="আপনার পাসওয়ার্ড" required><button type="button" data-password-toggle="authPassword" aria-label="Show password" aria-pressed="false">Show</button></div>
+                ${registration ? '<div class="auth-meter" id="passwordMeter" data-score="0" aria-hidden="true"><span></span><span></span><span></span><span></span></div><p id="passwordHint" class="auth-hint" aria-live="polite"></p>' : ""}
             </div>
             ${registration ? `<div class="fieldgroup">
-                <label for="confirmPassword">Confirm Password</label>
-                <input class="field" id="confirmPassword" type="password" autocomplete="new-password" minlength="12" required>
+                <label for="confirmPassword">পাসওয়ার্ড নিশ্চিত করুন</label>
+                <div class="auth-password-wrap"><input class="field" id="confirmPassword" type="password" autocomplete="new-password" placeholder="আবার পাসওয়ার্ড লিখুন" minlength="12" required><button type="button" data-password-toggle="confirmPassword" aria-label="Show password" aria-pressed="false">Show</button></div>
             </div>` : ""}
-            <button class="btn" id="authSubmit" type="submit" style="width:100%">${registration ? "Create Account" : "Login"}</button>
-            <div style="text-align:center;margin-top:18px">
-                ${registration ? "Already have an account?" : "Don't have an account?"}
-                <button class="linkbtn" type="button" onclick="openAuthForm('${registration ? "login" : "register"}')">${registration ? "Login" : "Register"}</button>
-            </div>
+            <p id="authFeedback" class="auth-feedback" role="alert" aria-live="polite"></p>
+            <button class="btn auth-submit" id="authSubmit" type="submit">${registration ? "অ্যাকাউন্ট তৈরি করুন" : "লগইন করুন"}</button>
         </form>
-    `);
+    `)) return;
+    setupPasswordControls(registration);
     $("authForm").onsubmit = async event => {
         event.preventDefault();
+        if (authBusy || auth.currentUser) return;
         const email = $("authEmail").value.trim();
         const password = $("authPassword").value;
         const name = registration ? $("fullName").value.trim() : "";
         const button = $("authSubmit");
-        if (registration && !name) { toast("Please enter your full name"); return; }
-        if (registration && password !== $("confirmPassword").value) { toast("Passwords do not match"); return; }
+        if (registration && !name) { setAuthFeedback("পুরো নাম লিখুন।"); return; }
+        if (registration && password !== $("confirmPassword").value) { setAuthFeedback("দুটি পাসওয়ার্ড মিলছে না।"); return; }
+        authBusy = true;
+        syncAuthTabs();
+        setAuthFeedback("");
         button.disabled = true;
-        button.textContent = "Please wait...";
+        button.textContent = "অপেক্ষা করুন…";
+        button.setAttribute("aria-busy", "true");
         try {
             if (registration) {
                 const result = await auth.createUserWithEmailAndPassword(email, password);
@@ -2860,12 +3035,197 @@ function openAuthForm(mode = "login") {
                 return;
             } else {
                 const result = await auth.signInWithEmailAndPassword(email, password);
-                if (!result.user.emailVerified) { profile(); toast("Please verify your email before submitting reports."); return; }
+                if (!canSubmitReport(result.user)) { profile(); toast("Please verify your email before submitting reports."); return; }
             }
             toast(registration ? "Registration successful" : isAdmin() ? "Welcome, Administrator" : "Welcome, Citizen");
-        } catch (error) { toast(error.message); }
-        finally { if (button.isConnected) { button.disabled = false; button.textContent = registration ? "Create Account" : "Login"; } }
+        } catch (error) { setAuthFeedback(authFormError(error)); }
+        finally {
+            authBusy = false;
+            syncAuthTabs();
+            if (button.isConnected) {
+                button.disabled = false;
+                button.removeAttribute("aria-busy");
+                button.textContent = registration ? "অ্যাকাউন্ট তৈরি করুন" : "লগইন করুন";
+            }
+        }
     };
+}
+
+/* =========================================
+   Citizen Phone Authentication — Firebase OTP
+========================================= */
+
+function disposePhoneFlow() {
+    const state = phoneFlow;
+    phoneFlow = null;
+    if (!state) return;
+    clearInterval(state.timer);
+    try { state.verifier?.clear(); } catch (_) {}
+    state.verifier = null;
+    state.confirmation = null;
+}
+
+function phoneError(error) {
+    switch (error?.code) {
+        case "auth/invalid-phone-number": return "সঠিক বাংলাদেশি মোবাইল নম্বর দিন।";
+        case "auth/invalid-verification-code": return "OTP ভুল হয়েছে। আবার চেষ্টা করুন।";
+        case "auth/code-expired":
+        case "auth/session-expired": return "OTP-এর মেয়াদ শেষ। নতুন OTP নিন।";
+        case "auth/too-many-requests":
+        case "auth/quota-exceeded": return "অনেক অনুরোধ হয়েছে বা SMS সীমা শেষ। পরে চেষ্টা করুন।";
+        case "auth/billing-not-enabled": return "SMS পাঠাতে Firebase Billing সক্রিয় থাকতে হবে।";
+        case "auth/captcha-check-failed":
+        case "auth/missing-app-credential": return "reCAPTCHA যাচাই ব্যর্থ। আবার চেষ্টা করুন।";
+        case "auth/unauthorized-domain":
+        case "auth/app-not-authorized": return "এই ডোমেইন Phone Sign-in-এর জন্য অনুমোদিত নয়।";
+        case "auth/operation-not-allowed": return "Phone Authentication অনুমোদিত নয়।";
+        case "auth/network-request-failed": return "ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।";
+        case "auth/user-disabled": return "এই অ্যাকাউন্ট নিষ্ক্রিয় করা হয়েছে।";
+        default: return "Phone verification ব্যর্থ হয়েছে। পরে আবার চেষ্টা করুন।";
+    }
+}
+
+function openPhoneAuth(mode = "login") {
+    if (auth.currentUser) { profile(); return; }
+    if (!phoneAuthEnabled) { toast("Phone OTP এখন সক্রিয় নয়। Email ব্যবহার করুন।"); return; }
+    if (authBusy || phoneFlow?.sending || phoneFlow?.confirming) return;
+    mode = mode === "register" ? "register" : "login";
+    if (!authSurface(mode, "phone", `
+        <form id="phoneSendForm">
+            <p class="phone-info">SMS OTP দিয়ে সাইন ইন করুন। নতুন নম্বর হলে Citizen অ্যাকাউন্ট তৈরি হবে।</p>
+            <div class="fieldgroup">
+                <label for="phoneNumber">মোবাইল নম্বর</label>
+                <input class="field" id="phoneNumber" type="tel" inputmode="tel" autocomplete="tel" placeholder="01XXXXXXXXX" maxlength="24" required>
+            </div>
+            ${mode === "register" ? `<div class="fieldgroup"><label for="phoneName">পুরো নাম (ঐচ্ছিক)</label><input class="field" id="phoneName" autocomplete="name" maxlength="100"></div>` : ""}
+            <label class="phone-consent"><input id="phoneConsent" type="checkbox" required><span>OTP যাচাইয়ের জন্য আমার নম্বর Firebase/Google-এর কাছে পাঠাতে সম্মত।</span></label>
+            <div id="phoneCaptcha" class="phone-captcha"></div>
+            <button class="btn phone-full-width" id="phoneSend" type="submit">OTP পাঠান</button>
+        </form>
+        <form id="phoneVerifyForm" hidden>
+            <div class="fieldgroup">
+                <label for="phoneOtp">৬ সংখ্যার OTP</label>
+                <input class="field phone-otp" id="phoneOtp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9০-৯]{6}" required>
+            </div>
+            <button class="btn phone-full-width" id="phoneVerify" type="submit">OTP যাচাই করুন</button>
+            <button class="btn alt phone-full-width" id="phoneChange" type="button">নম্বর পরিবর্তন</button>
+        </form>
+        <p class="verify-feedback" id="phoneFeedback" role="status" aria-live="polite"></p>
+        <button class="linkbtn phone-full-width" id="phoneEmail" type="button">Email দিয়ে ${mode === "register" ? "Registration" : "Login"}</button>
+    `)) return;
+    const st = { mode, verifier: null, confirmation: null, sending: false, confirming: false, number: null, timer: null };
+    phoneFlow = st;
+    const active = () => phoneFlow === st && $("phoneSendForm")?.isConnected;
+    const feedback = (message, kind = "idle") => {
+        if (!active()) return;
+        $("phoneFeedback").textContent = message;
+        $("phoneFeedback").dataset.state = kind;
+    };
+    const currentNumber = () => normalizeBDPhone($("phoneNumber")?.value);
+    const seconds = () => Math.max(0, Math.ceil((Math.max(
+        phoneDeadlines.get(st.number || currentNumber()) || 0,
+        phoneDeadlines.get("*") || 0
+    ) - Date.now()) / 1000));
+    const sync = () => {
+        if (!active()) return;
+        const remaining = seconds();
+        $("phoneSend").disabled = st.sending || st.confirming || remaining > 0;
+        $("phoneSend").textContent = st.sending ? "OTP অনুরোধ চলছে..." : remaining > 0 ? `পুনরায় OTP: ${remaining} সেকেন্ড` : st.confirmation ? "OTP পুনরায় পাঠান" : "OTP পাঠান";
+        $("phoneNumber").disabled = st.sending || st.confirming || !!st.confirmation;
+        $("phoneConsent").disabled = st.sending || st.confirming || !!st.confirmation;
+        $("phoneVerify").disabled = st.sending || st.confirming || !st.confirmation;
+        $("phoneVerify").textContent = st.confirming ? "যাচাই চলছে..." : "OTP যাচাই করুন";
+        $("phoneChange").disabled = st.confirming || st.sending;
+        $("phoneEmail").disabled = st.confirming || st.sending;
+        syncAuthTabs();
+    };
+    st.timer = setInterval(sync, 250);
+    $("phoneNumber").oninput = sync;
+    $("phoneEmail").onclick = () => { if (!st.confirming && !st.sending) openAuthForm(mode); };
+    $("phoneChange").onclick = () => {
+        if (st.confirming || st.sending) return;
+        st.confirmation = null; st.number = null;
+        $("phoneOtp").value = "";
+        $("phoneVerifyForm").hidden = true;
+        feedback("নতুন নম্বর দিন।");
+        sync();
+        $("phoneNumber").focus();
+    };
+    $("phoneSendForm").onsubmit = async event => {
+        event.preventDefault();
+        if (!phoneAuthEnabled || !active() || st.sending || st.confirming || seconds() > 0 || auth.currentUser) return;
+        const number = st.number || currentNumber();
+        if (!number) { feedback("১১ সংখ্যার বাংলাদেশি নম্বর বা +880 ফরম্যাট দিন।", "error"); return; }
+        if (!$("phoneConsent").checked) { feedback("সম্মতি ছাড়া OTP পাঠানো যাবে না।", "error"); return; }
+        st.sending = true;
+        st.number = number;
+        st.confirmation = null;
+        $("phoneVerifyForm").hidden = true;
+        const deadline = Date.now() + PHONE_COOLDOWN;
+        phoneDeadlines.set(number, deadline);
+        phoneDeadlines.set("*", deadline);
+        sync();
+        feedback("reCAPTCHA যাচাই সম্পন্ন করুন।");
+        try {
+            if (st.verifier) { st.verifier.clear(); st.verifier = null; }
+            st.verifier = new firebase.auth.RecaptchaVerifier("phoneCaptcha", {size: "normal"});
+            const result = await auth.signInWithPhoneNumber(number, st.verifier);
+            if (!active()) return;
+            st.confirmation = result;
+            const nextDeadline = Date.now() + PHONE_COOLDOWN;
+            phoneDeadlines.set(number, nextDeadline);
+            phoneDeadlines.set("*", nextDeadline);
+            $("phoneOtp").value = "";
+            $("phoneVerifyForm").hidden = false;
+            feedback("OTP অনুরোধ সফল। প্রাপ্ত ৬ সংখ্যার কোড দিন।", "sent");
+            $("phoneOtp").focus();
+        } catch (error) {
+            if (!active()) return;
+            st.number = null;
+            feedback(phoneError(error), "error");
+        } finally {
+            try { st.verifier?.clear(); } catch (_) {}
+            st.verifier = null;
+            st.sending = false;
+            sync();
+        }
+    };
+    $("phoneVerifyForm").onsubmit = async event => {
+        event.preventDefault();
+        if (!active() || st.confirming || st.sending || !st.confirmation || auth.currentUser) return;
+        const code = $("phoneOtp").value.replace(/[০-৯]/g, c => String("০১২৩৪৫৬৭৮৯".indexOf(c)));
+        if (!/^[0-9]{6}$/.test(code)) { feedback("৬ সংখ্যার OTP দিন।", "error"); return; }
+        const name = $("phoneName")?.value.trim();
+        st.confirming = true;
+        sync();
+        try {
+            const result = await st.confirmation.confirm(code);
+            if (result.user.uid === ADMIN_UID) {
+                await auth.signOut();
+                toast("Admin-এর জন্য Email Login ব্যবহার করুন।");
+                return;
+            }
+            if (result.additionalUserInfo?.isNewUser && name && auth.currentUser?.uid === result.user.uid) {
+                try { await result.user.updateProfile({displayName: name}); }
+                catch (e) { console.warn("Phone profile update failed", e?.code); }
+            }
+            if (auth.currentUser?.uid === result.user.uid) {
+                closeModal();
+                toast("মোবাইল নম্বর যাচাই সফল। স্বাগতম!");
+                render();
+            }
+        } catch (error) {
+            if (!active()) return;
+            if (["auth/code-expired", "auth/session-expired"].includes(error?.code)) {
+                st.confirmation = null; $("phoneVerifyForm").hidden = true;
+            }
+            feedback(phoneError(error), "error");
+        } finally {
+            st.confirming = false;
+            sync();
+        }
+    };
+    sync();
 }
 
 /* =========================================
@@ -3078,4 +3438,25 @@ function slaInfo() {
 
 applyTheme();
 render();
-auth.onAuthStateChanged(listen);
+auth.onAuthStateChanged(async user => {
+    adminSessionAllowed = false;
+    if (user?.uid === ADMIN_UID) {
+        try {
+            const token = await user.getIdTokenResult();
+            if (auth.currentUser?.uid !== user.uid) return;
+            if (token.signInProvider === "phone") {
+                await auth.signOut();
+                toast("Admin-এর জন্য Email Login ব্যবহার করুন।");
+                return;
+            }
+            adminSessionAllowed = true;
+        } catch (_) {
+            if (auth.currentUser?.uid === user.uid) await auth.signOut();
+            return;
+        }
+    }
+    if ((auth.currentUser?.uid || null) === (user?.uid || null)) {
+        authReady = true;
+        listen();
+    }
+});
