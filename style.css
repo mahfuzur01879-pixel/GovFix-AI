@@ -1418,3 +1418,62 @@ body.auth-screen .toast { bottom: 24px; }
     .auth-intro h1 { font-size: 32px; }
     .auth-benefits { margin-top: 18px; gap: 10px; }
 }
+
+/* Step 2.7.2 — Forgot password UI */
+.auth-forgot-row { display: flex; justify-content: flex-end; margin: -6px 0 8px; }
+.auth-forgot, .auth-reset-back { min-height: 44px; white-space: normal; font-size: 14px; }
+.auth-reset-back { display: block; width: 100%; margin-top: 12px; text-align: center; }
+
+/* Step 2.7.3 — reset email validation */
+.reset-validation { font-size: 13px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; }
+.reset-validation[data-state="valid"] { color: #047857; }
+.reset-validation[data-state="invalid"] { color: #b91c1c; }
+.dark .reset-validation[data-state="valid"] { color: #63e2c0; }
+.dark .reset-validation[data-state="invalid"] { color: #fca5a5; }
+#resetEmail[aria-invalid="true"] { border-color: var(--high); }
+
+/* Step 2.7.4 — reset request feedback */
+.reset-result { font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; margin: 12px 0; }
+.reset-result:empty { display: none; }
+.reset-result[data-state="success"] { color: #047857; }
+.reset-result[data-state="error"] { color: #b91c1c; }
+.dark .reset-result[data-state="success"] { color: #63e2c0; }
+.dark .reset-result[data-state="error"] { color: #fca5a5; }
+#forgotPasswordForm[aria-busy="true"] #resetSubmit { cursor: wait; white-space: normal; }
+/* ==========================================
+   Step 2.7.8 - Password Recovery Accessibility
+========================================== */
+
+/* Light mode: improved secondary text contrast */
+body:not(.dark) .auth-main:has(#forgotPasswordForm) {
+    --muted: #526b75;
+}
+
+/* Improve reset email placeholder readability */
+#forgotPasswordForm #resetEmail::placeholder {
+    color: var(--muted);
+    opacity: 1;
+}
+
+/* Readable disabled and countdown button */
+#forgotPasswordForm #resetSubmit:disabled {
+    opacity: 1;
+    background: #e1ece9;
+    color: #365a55;
+    border: 1px solid #a8c4bd;
+    box-shadow: none;
+}
+
+/* Dark mode disabled and countdown button */
+body.dark #forgotPasswordForm #resetSubmit:disabled {
+    background: #274a50;
+    color: #c6ded9;
+    border-color: #567a80;
+}
+
+/* Prevent long countdown text from overflowing */
+#forgotPasswordForm #resetSubmit {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+}

@@ -2975,6 +2975,311 @@ function setupPasswordControls(registration) {
     update();
 }
 
+// Step 2.7.3: practical ASCII email format validation, not account verification.
+function validateResetEmail(value) {
+    const email = String(value ?? "").trim();
+    if (!email) return {email, valid: false, message: "ইমেইল ঠিকানা লিখুন।"};
+    const parts = email.split("@");
+    const [local, domain] = parts;
+    const valid = email.length <= 254 && parts.length === 2 && local.length <= 64
+        && /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(local)
+        && !local.startsWith(".") && !local.endsWith(".") && !local.includes("..")
+        && domain.includes(".") && domain.split(".").every(label =>
+            /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+    return {email, valid, message: valid ? "ইমেইলের ফরম্যাট সঠিক।" : "সঠিক ইমেইল ঠিকানা লিখুন।"};
+}
+
+// Step 2.7.4: Firebase reset integration; production rollout remains disabled.
+const PRODUCTION_RESET_ENABLED = false;
+const RESET_GENERIC_MESSAGE = "এই ইমেইলে অ্যাকাউন্ট থাকলে পাসওয়ার্ড রিসেটের নির্দেশনা পাঠানো হবে। ইনবক্স ও স্প্যাম ফোল্ডার দেখুন।";
+async function requestPasswordReset(email, authClient) {
+    try {
+        await authClient.sendPasswordResetEmail(email);
+        return {ok: true, message: RESET_GENERIC_MESSAGE};
+    } catch (error) {
+        switch (error?.code) {
+            case "auth/user-not-found":
+                return {ok: true, message: RESET_GENERIC_MESSAGE};
+            case "auth/too-many-requests":
+                return {ok: false, message: "অনেকবার চেষ্টা করা হয়েছে। কিছুক্ষণ পরে আবার চেষ্টা করুন।"};
+            case "auth/network-request-failed":
+                return {ok: false, message: "ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।"};
+            default:
+                return {ok: false, message: "অনুরোধ সম্পন্ন করা যায়নি। পরে আবার চেষ্টা করুন।"};
+        }
+    }
+}
+
+// Step 2.7.7: Password Reset Cooldown System
+const RESET_COOLDOWN_MS = 60000;
+
+let resetCooldownDeadline = 0;
+
+function resetCooldownStorageKey() {
+    return localEmulator
+        ? "govfix.resetUntil.emulator"
+        : "govfix.resetUntil.production";
+}
+
+function getResetCooldownDeadline() {
+    let stored = 0;
+
+    try {
+        const value = Number(
+            localStorage.getItem(resetCooldownStorageKey())
+        );
+
+        stored = Number.isFinite(value) && value > 0
+            ? value
+            : 0;
+    } catch {
+        // Use the in-memory cooldown if storage is unavailable.
+    }
+
+    return Math.max(resetCooldownDeadline, stored);
+}
+
+function getResetCooldownRemaining() {
+    return Math.max(
+        0,
+        Math.ceil(
+            (getResetCooldownDeadline() - Date.now()) / 1000
+        )
+    );
+}
+
+function startResetCooldown() {
+    const until = Math.max(
+        getResetCooldownDeadline(),
+        Date.now() + RESET_COOLDOWN_MS
+    );
+
+    resetCooldownDeadline = until;
+
+    try {
+        localStorage.setItem(
+            resetCooldownStorageKey(),
+            String(until)
+        );
+    } catch {
+        // In-memory cooldown remains active.
+    }
+
+    return until;
+}
+
+function openForgotPassword(email = "") {
+    if (
+        auth.currentUser ||
+        authBusy ||
+        phoneFlow?.sending ||
+        phoneFlow?.confirming ||
+        !$("authPanel")
+    ) return;
+
+    disposePhoneFlow();
+
+    $("authPanel").innerHTML = `
+        <div class="auth-heading">
+            <h2>পাসওয়ার্ড পুনরুদ্ধার</h2>
+            <p>আপনার অ্যাকাউন্টের নিবন্ধিত ইমেইল ঠিকানা লিখুন।</p>
+        </div>
+
+        <form id="forgotPasswordForm" novalidate>
+            <div class="fieldgroup">
+                <label for="resetEmail">ইমেইল ঠিকানা</label>
+                <input class="field"
+                       id="resetEmail"
+                       type="email"
+                       autocomplete="email"
+                       placeholder="name@example.com"
+                       aria-describedby="resetValidation resetPreviewNote"
+                       required>
+
+                <p id="resetValidation"
+                   class="reset-validation"
+                   aria-live="polite"></p>
+            </div>
+
+            <p class="auth-hint" id="resetPreviewNote">${
+                localEmulator || PRODUCTION_RESET_ENABLED
+                ? "রিসেট লিংক পেতে ইমেইল ঠিকানা লিখুন।"
+                : "পরীক্ষামূলক সংস্করণ — লাইভ রিসেট ইমেইল এখনো চালু হয়নি।"
+            }</p>
+
+            <p id="resetResult"
+               class="reset-result"
+               role="status"
+               aria-live="polite"></p>
+
+            <button class="btn auth-submit"
+                    id="resetSubmit"
+                    type="submit"
+                    disabled
+                    aria-describedby="resetPreviewNote">
+                রিসেট লিংক পাঠান
+            </button>
+
+            <button class="linkbtn auth-reset-back"
+                    id="resetBack"
+                    type="button">
+                ← লগইনে ফিরে যান
+            </button>
+        </form>`;
+
+    const input = $("resetEmail");
+    const button = $("resetSubmit");
+    const feedback = $("resetValidation");
+    const form = $("forgotPasswordForm");
+    const resultBox = $("resetResult");
+    const back = $("resetBack");
+
+    let pending = false;
+
+    input.value = String(email).trim();
+
+    const syncControls = () => {
+        const remaining = getResetCooldownRemaining();
+        const result = validateResetEmail(input.value);
+        const enabled = localEmulator || PRODUCTION_RESET_ENABLED;
+
+        button.disabled =
+            pending ||
+            authBusy ||
+            !!auth.currentUser ||
+            remaining > 0 ||
+            !result.valid ||
+            !enabled;
+
+        const label = pending
+            ? "অনুরোধ পাঠানো হচ্ছে…"
+            : enabled && remaining > 0
+                ? `আবার পাঠাতে ${remaining} সেকেন্ড অপেক্ষা করুন`
+                : "রিসেট লিংক পাঠান";
+
+        if (button.textContent !== label) {
+            button.textContent = label;
+        }
+    };
+
+    const update = () => {
+        const result = validateResetEmail(input.value);
+
+        feedback.textContent = result.message;
+        feedback.dataset.state = result.valid
+            ? "valid"
+            : result.email ? "invalid" : "empty";
+
+        input.setAttribute(
+            "aria-invalid",
+            String(!!result.email && !result.valid)
+        );
+
+        syncControls();
+        return result;
+    };
+
+    input.oninput = () => {
+        resultBox.textContent = "";
+        update();
+    };
+
+    input.onblur = () => {
+        input.value = input.value.trim();
+        update();
+    };
+
+    form.onsubmit = async event => {
+        event.preventDefault();
+
+        if (
+            pending ||
+            authBusy ||
+            auth.currentUser ||
+            getResetCooldownRemaining() > 0 ||
+            !(localEmulator || PRODUCTION_RESET_ENABLED)
+        ) {
+            syncControls();
+            return;
+        }
+
+        input.value = input.value.trim();
+
+        const result = update();
+
+        if (!result.valid) return;
+
+        pending = true;
+        authBusy = true;
+
+        startResetCooldown();
+
+        input.disabled = true;
+        back.disabled = true;
+
+        form.setAttribute("aria-busy", "true");
+
+        resultBox.textContent = "";
+
+        syncControls();
+
+        try {
+            const response = await requestPasswordReset(
+                result.email,
+                auth
+            );
+
+            if (form.isConnected) {
+                resultBox.dataset.state = response.ok
+                    ? "success"
+                    : "error";
+
+                resultBox.textContent = response.message;
+            }
+        } finally {
+            startResetCooldown();
+
+            pending = false;
+            authBusy = false;
+
+            if (form.isConnected) {
+                input.disabled = false;
+                back.disabled = false;
+
+                form.setAttribute("aria-busy", "false");
+
+                update();
+            }
+        }
+    };
+
+    back.onclick = () => {
+        if (pending) return;
+
+        const previousEmail = input.value.trim();
+
+        clearInterval(timer);
+
+        openAuthForm("login");
+
+        if ($("authEmail")) {
+            $("authEmail").value = previousEmail;
+        }
+    };
+
+    const timer = setInterval(() => {
+        if (!form.isConnected) {
+            clearInterval(timer);
+            return;
+        }
+
+        syncControls();
+    }, 250);
+
+    update();
+
+    input.focus();
+}
 function openAuthForm(mode = "login") {
     if (auth.currentUser) { profile(); return; }
     if (authBusy || phoneFlow?.sending || phoneFlow?.confirming) return;
@@ -2999,11 +3304,13 @@ function openAuthForm(mode = "login") {
                 <label for="confirmPassword">পাসওয়ার্ড নিশ্চিত করুন</label>
                 <div class="auth-password-wrap"><input class="field" id="confirmPassword" type="password" autocomplete="new-password" placeholder="আবার পাসওয়ার্ড লিখুন" minlength="12" required><button type="button" data-password-toggle="confirmPassword" aria-label="Show password" aria-pressed="false">Show</button></div>
             </div>` : ""}
+            ${!registration ? '<div class="auth-forgot-row"><button id="authForgot" class="linkbtn auth-forgot" type="button">পাসওয়ার্ড ভুলে গেছেন?</button></div>' : ""}
             <p id="authFeedback" class="auth-feedback" role="alert" aria-live="polite"></p>
             <button class="btn auth-submit" id="authSubmit" type="submit">${registration ? "অ্যাকাউন্ট তৈরি করুন" : "লগইন করুন"}</button>
         </form>
     `)) return;
     setupPasswordControls(registration);
+    if (!registration) $("authForgot").onclick = () => openForgotPassword($("authEmail").value);
     $("authForm").onsubmit = async event => {
         event.preventDefault();
         if (authBusy || auth.currentUser) return;
